@@ -45,19 +45,26 @@ def run_cli() -> None:
                     print(result.response)
                     break
 
-                print("\nEl agente necesita información:")
-                print(result.response)
-
-                user_response = input("\nTu respuesta: ").strip()
-
-                if not user_response:
-                    print("Debes proporcionar una respuesta.")
-                    continue
+                responses = {}
+                for pending in result.interrupts:
+                    if pending.kind == "approval":
+                        print("\nEl agente pide aprobación:")
+                        print(pending.message)
+                        if pending.details.get("command"):
+                            print(f"  $ {pending.details['command']}")
+                        answer = input("¿Aprobar? (s/n): ").strip().lower()
+                        responses[pending.id] = {"approved": answer in {"s", "si", "sí", "y", "yes"}}
+                    else:
+                        print("\nEl agente necesita información:")
+                        print(pending.message)
+                        answer = ""
+                        while not answer:
+                            answer = input("\nTu respuesta: ").strip()
+                        responses[pending.id] = answer
 
                 result = submit_task.resume(
                     execution_id=result.execution_id,
-                    interrupt_id=result.interrupt_id,
-                    response=user_response,
+                    responses=responses,
                 )
 
         except KeyboardInterrupt:

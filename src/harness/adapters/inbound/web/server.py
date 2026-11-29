@@ -10,10 +10,7 @@ Enviar tareas carga el agente la primera vez que se usa.
 import argparse
 import asyncio
 import json
-import os
-import threading
 import time
-import traceback
 from pathlib import Path
 
 from starlette.applications import Starlette
@@ -24,6 +21,9 @@ from starlette.staticfiles import StaticFiles
 
 from harness.config.settings import GENERATED_PROJECTS_DIR, PROJECT_ROOT
 from harness.memory.manager import MemoryManager
+from harness.adapters.inbound.web import config_api
+from harness.adapters.inbound.web.session import WebSession
+from harness.config.agent_config import load_config
 from harness.observability.store import FlowEventStore
 
 # Build de React (frontend/): `cd frontend && npm install && npm run build`.
@@ -36,105 +36,7 @@ store = FlowEventStore(DB_PATH)
 memory = MemoryManager(DB_PATH)
 
 
-class WebSession:
-    """Estado de las conversaciones lanzadas desde la web (una tarea a la vez por clave)."""
-
-    def __init__(self):
-        self._service = None
-        self._lock = threading.Lock()
-        self.state: dict[str, dict] = {}
-
-    def _get_service(self):
-        if self._service is None:
-            from harness.aplication.services.submit_task import SubmitTask
-
-            self._service = SubmitTask()
-        return self._service
-
-    def status(self, key: str) -> dict:
-        state = self.state.get(key, {})
-        project = None
-        try:
-            project = self._service.current_project(key) if self._service else None
-        except Exception:
-            pass
-        if project is None:
-            execution = memory.get_conversation(key)
-            project = execution.project_name if execution else None
-        pinned = self._service.pinned_projects.get(key) if self._service else None
-        return {
-            "conversation_key": key,
-            "busy": state.get("busy", False),
-            "execution_id": state.get("execution_id") or self._execution_id(key),
-            "project": pinned or project,
-            "pending": state.get("pending"),
-            "last_response": state.get("last_response"),
-            "last_error": state.get("last_error"),
-        }
-
-    @staticmethod
-    def _execution_id(key: str) -> str | None:
-        execution = memory.get_conversation(key)
-        return execution.execution_id if execution else None
-
-    def _start(self, key: str, job) -> None:
-        with self._lock:
-            state = self.state.setdefault(key, {})
-            if state.get("busy"):
-                raise RuntimeError("El agente ya está trabajando en esta conversación.")
-            state.update(busy=True, last_error=None)
-
-        def run():
-            try:
-                service = self._get_service()
-                result = job(service)
-                state.update(
-                    execution_id=result.execution_id,
-                    last_response=result.response,
-                    pending=(
-                        {"interrupt_id": result.interrupt_id, "question": result.response}
-                        if result.interrupted
-                        else None
-                    ),
-                )
-            except Exception as error:
-                state["last_error"] = f"{type(error).__name__}: {error}"
-                traceback.print_exc()
-            finally:
-                state["busy"] = False
-
-        threading.Thread(target=run, daemon=True, name=f"factorie-{key}").start()
-
-    def send(self, key: str, text: str) -> None:
-        self._start(key, lambda service: service.submit(text, key))
-
-    def reply(self, key: str, text: str) -> None:
-        pending = self.state.get(key, {}).get("pending")
-        if not pending:
-            raise RuntimeError("No hay ninguna pregunta del agente pendiente.")
-        execution_id = self.state[key]["execution_id"]
-
-        def job(service):
-            self.state[key]["pending"] = None
-            return service.resume(execution_id, pending["interrupt_id"], text)
-
-        self._start(key, job)
-
-    def reset(self, key: str) -> None:
-        if self.state.get(key, {}).get("busy"):
-            raise RuntimeError("Espera a que el agente termine.")
-        self._get_service().reset(key)
-        self.state.pop(key, None)
-
-    def select_project(self, key: str, name: str) -> str:
-        if self.state.get(key, {}).get("busy"):
-            raise RuntimeError("Espera a que el agente termine.")
-        name = self._get_service().select_project(name, key)
-        self.state.pop(key, None)
-        return name
-
-
-web = WebSession()
+web = WebSession(memory)
 
 
 def _error(message: str, status: int = 400) -> JSONResponse:
@@ -173,7 +75,7 @@ async def overview(request: Request):
     return JSONResponse(
         {
             "executions": items,
-            "model": os.environ.get("HARNESS_MODEL_LABEL", "nvidia/nemotron-3.5-super-vl-120b-a12b"),
+            "model": load_config().model.model_id,
             "last_event_id": await asyncio.to_thread(store.last_id),
             "web": web.status(WEB_CONVERSATION),
         }
@@ -275,14 +177,25 @@ async def post_message(request: Request):
 
 async def post_reply(request: Request):
     body = await _json(request)
-    text = (body.get("text") or "").strip()
-    if not text:
-        return _error("Escribe una respuesta.")
     try:
-        web.reply(WEB_CONVERSATION, text)
+        web.reply(
+            WEB_CONVERSATION,
+            body.get("interrupt_id"),
+            text=body.get("text"),
+            approved=body.get("approved"),
+            always=bool(body.get("always")),
+        )
     except RuntimeError as error:
         return _error(str(error), 409)
     return JSONResponse(web.status(WEB_CONVERSATION), status_code=202)
+
+
+async def post_stop(request: Request):
+    try:
+        await asyncio.to_thread(web.stop, WEB_CONVERSATION)
+    except Exception as error:
+        return _error(str(error), 409)
+    return JSONResponse(web.status(WEB_CONVERSATION))
 
 
 async def post_reset(request: Request):
@@ -318,6 +231,8 @@ app = Starlette(
         Route("/api/web/message", post_message, methods=["POST"]),
         Route("/api/web/reply", post_reply, methods=["POST"]),
         Route("/api/web/reset", post_reset, methods=["POST"]),
+        Route("/api/web/stop", post_stop, methods=["POST"]),
+        *config_api.routes,
         Route("/api/web/project", post_project, methods=["POST"]),
         Mount(
             "/assets",

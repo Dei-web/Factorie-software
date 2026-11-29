@@ -70,6 +70,30 @@ def _messages_text(messages: Any) -> str:
     return "\n".join(t for t in texts if t)
 
 
+def _decode_shell_output(text: str) -> tuple[str, int | None] | None:
+    """La tool `shell` responde con JSON {output, error, exit_code}; se pasa a texto legible."""
+    import json
+
+    first = text.lstrip()
+    if not first.startswith("{"):
+        return None
+    try:
+        payload = json.loads(first.split("\n\n[hook ", 1)[0])
+    except ValueError:
+        return None
+    if not isinstance(payload, dict) or "exit_code" not in payload:
+        return None
+    body = str(payload.get("output") or "")
+    if payload.get("error"):
+        body += ("\n" if body else "") + str(payload["error"])
+    rest = text[len(text.split("\n\n[hook ", 1)[0]):]  # notas de hooks, si las hay
+    try:
+        code = int(payload["exit_code"])
+    except (TypeError, ValueError):
+        code = None
+    return body + rest, code
+
+
 def _usage(agent: Any) -> dict[str, int]:
     try:
         usage = agent.event_loop_metrics.accumulated_usage
@@ -168,7 +192,8 @@ class FlowTracer(HookProvider):
         info.started = time.time()
         info.usage_start = _usage(event.agent)
 
-        is_resume = isinstance(event.messages, list) and any(
+        interrupt_state = getattr(event.agent, "_interrupt_state", None)
+        is_resume = bool(getattr(interrupt_state, "activated", False)) or isinstance(event.messages, list) and any(
             isinstance(block, dict) and "interruptResponse" in block
             for message in event.messages
             for block in (message.get("content", []) if isinstance(message, dict) else [])
@@ -221,11 +246,27 @@ class FlowTracer(HookProvider):
         if info.parent_id is None and stop_reason == "interrupt":
             interrupts = getattr(result, "interrupts", None) or []
             data["interrupts"] = [
-                {"id": i.id, "name": i.name, "reason": _truncate(str(i.reason))} for i in interrupts
+                {
+                    "id": i.id,
+                    "name": i.name,
+                    "reason": _truncate(i.reason if isinstance(i.reason, dict) else str(i.reason)),
+                }
+                for i in interrupts
             ]
-            reason = next((str(i.reason) for i in interrupts), "")
-            self._emit(info, "handoff", status="waiting", title="Espera respuesta del usuario",
+            approvals = [i for i in interrupts if isinstance(i.reason, dict) and i.reason.get("type") == "approval"]
+            if approvals:
+                first = approvals[0].reason
+                reason = f"{first.get('message', 'Aprobación')}: {first.get('command') or first.get('tool', '')}"
+                title = "Espera aprobación del usuario"
+            else:
+                reason = next((str(i.reason) for i in interrupts), "")
+                title = "Espera respuesta del usuario"
+            self._emit(info, "handoff", status="waiting", title=title,
                        data={**data, "reason": _truncate(reason)})
+            return
+
+        if info.parent_id is None and stop_reason == "cancelled":
+            self._emit(info, "run_end", status="info", title="Detenida por el usuario", data=data)
             return
 
         failed = result is None or stop_reason in {"max_tokens", "guardrail_intervened"}
@@ -313,12 +354,21 @@ class FlowTracer(HookProvider):
         )
         result = event.result or {}
         output = _content_text(result.get("content"))
+        exit_code = None
+        shell_output = _decode_shell_output(output)
+        if shell_output is not None:
+            output, exit_code = shell_output
 
         if name == SUBAGENT_TOOL:
             with self._lock:
                 self._pending_calls = [c for c in self._pending_calls if c[0] != call_id]
 
-        failed = result.get("status") == "error" or event.exception is not None
+        # `shell` devuelve "success" aunque el comando falle: el código de salida manda.
+        failed = (
+            result.get("status") == "error"
+            or event.exception is not None
+            or (exit_code is not None and exit_code != 0)
+        )
         error = None
         if event.exception is not None:
             error = f"{type(event.exception).__name__}: {event.exception}"
@@ -339,6 +389,7 @@ class FlowTracer(HookProvider):
                 "output": _truncate(output),
                 "error": _truncate(error) if error else None,
                 "cancelled": bool(event.cancel_message),
+                "exit_code": exit_code,
             },
         )
 

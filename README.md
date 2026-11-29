@@ -63,6 +63,8 @@ uv run harness-web          # http://127.0.0.1:8765
 
 Los eventos se guardan en `data/harness.db`, así que el panel muestra también en vivo lo que lances desde la CLI o Telegram. En desarrollo: `uv run harness-web` y, en otra terminal, `cd frontend && npm run dev` (http://localhost:5173).
 
+En **Configuración** (pestaña del panel) se cambian sin tocar código el modelo y la API key, el prompt del orquestador, las reglas, los permisos de terminal (permitir / preguntar / bloquear por patrón), las tools, los servidores MCP y los hooks. Se guarda en `data/factorie_config.json`, también lo usan la CLI y Telegram, y se aplica en el siguiente mensaje sin perder el historial.
+
 Para usar Telegram, cambia `run_cli()` por `run_telegram_bot()` en `src/harness/main.py`.
 
 ## Estructura

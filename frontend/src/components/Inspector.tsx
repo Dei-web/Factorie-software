@@ -1,5 +1,8 @@
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { api } from "../api";
+import { CodeView } from "../code/CodeView";
+import { DiffView } from "../code/DiffView";
+import { decodeShell } from "../code/signs";
 import { bytes, clock, duration, short, STATUS_LABEL, tokens } from "../format";
 import type { FlowModel } from "../model";
 import type { ExecutionSummary, FlowEvent, ProjectFile, Selection, Span } from "../types";
@@ -14,9 +17,10 @@ interface Props {
   selection: Selection | null;
   onSelect: (selection: Selection | null) => void;
   spansByRef: Map<string, Span>;
+  onOpenFile: (path: string | null) => void;
 }
 
-export function Inspector({ tab, onTab, model, execution, selection, onSelect, spansByRef }: Props) {
+export function Inspector({ tab, onTab, model, execution, selection, onSelect, spansByRef, onOpenFile }: Props) {
   const tabs: { id: Tab; label: string; badge?: number }[] = [
     { id: "detail", label: "Detalle" },
     { id: "errors", label: "Fallos", badge: model.errors.length },
@@ -38,7 +42,7 @@ export function Inspector({ tab, onTab, model, execution, selection, onSelect, s
         {tab === "detail" && <Detail model={model} execution={execution} selection={selection} onSelect={onSelect} />}
         {tab === "errors" && <Errors model={model} spansByRef={spansByRef} onSelect={(s) => { onSelect(s); onTab("detail"); }} />}
         {tab === "todos" && <Todos model={model} />}
-        {tab === "files" && execution && <Files execution={execution} version={model.events.length} />}
+        {tab === "files" && execution && <Files execution={execution} version={model.events.length} events={model.events} onOpen={onOpenFile} />}
       </div>
     </aside>
   );
@@ -92,7 +96,7 @@ function Detail({
             <Field label="Execution ID"><code>{execution.execution_id}</code></Field>
           </>
         )}
-        {model.pendingQuestion && <Block label="El agente pregunta" text={model.pendingQuestion} />}
+        {model.pendingQuestion && <Block label="Pendiente del usuario" text={model.pendingQuestion} />}
         {lastEnd && <Block label="Última respuesta" text={lastEnd.data.response || lastEnd.data.error} tone={lastEnd.status === "error" ? "err" : undefined} />}
         <p className="muted small">Haz clic en un agente, una barra de la línea de tiempo o un evento para ver su detalle.</p>
       </div>
@@ -144,8 +148,7 @@ function Detail({
         {end?.data.stop_reason && <Field label="Motivo de parada">{end.data.stop_reason}</Field>}
         {span.kind === "agent" && end?.data.usage && <Field label="Tokens">{tokens(end.data.usage.total)}</Field>}
         <Block label="Error" text={end?.data.error} tone="err" />
-        {span.kind === "tool" && <Block label="Entrada" text={start?.data.input} />}
-        {span.kind === "tool" && <Block label="Salida" text={end?.data.output} />}
+        {span.kind === "tool" && <ToolIO name={span.name} input={start?.data.input} output={end?.data.output} />}
         {span.kind === "agent" && <Block label="Tarea" text={start?.data.task} />}
         {span.kind === "agent" && <Block label="Resultado" text={end?.data.response} />}
         {span.name === "subagent" && span.startEvent?.ref && (
@@ -260,15 +263,81 @@ function Todos({ model }: { model: FlowModel }) {
 
 /* ---------------------------------------------------------------- Archivos */
 
-const IMAGE = /\.(png|jpe?g|gif|webp|svg)$/i;
+function relativePath(path: string, execution: ExecutionSummary | null): string {
+  if (execution && path.startsWith(execution.workdir + "/")) return path.slice(execution.workdir.length + 1);
+  return path;
+}
 
-function Files({ execution, version }: { execution: ExecutionSummary; version: number }) {
+/** Salida de `read` con números ("   12\tcódigo") → código limpio + primera línea. */
+function parseRead(output: string): { code: string; start: number } | null {
+  const lines = output.split("\n");
+  const numbered = lines.filter((l) => /^\s*\d+\t/.test(l));
+  if (numbered.length < Math.max(1, lines.length * 0.6)) return null;
+  const start = Number(numbered[0].match(/^\s*(\d+)/)![1]);
+  return { code: numbered.map((l) => l.replace(/^\s*\d+\t/, "")).join("\n"), start };
+}
+
+function ToolIO({ name, input, output }: { name: string; input: any; output?: string }) {
+  const path = String(input?.path ?? "");
+  if (name === "edit" && typeof input?.old_str === "string") {
+    return (
+      <>
+        <DiffView before={input.old_str} after={input.new_str ?? ""} path={path} />
+        <Block label="Salida" text={output} />
+      </>
+    );
+  }
+  if (name === "write" && typeof input?.content === "string") {
+    return (
+      <>
+        <div className="code-label">{path}</div>
+        <CodeView code={input.content} path={path} compact maxHeight={420} />
+        <Block label="Salida" text={output} />
+      </>
+    );
+  }
+  if (name === "read" && output) {
+    const parsed = parseRead(output);
+    if (parsed) {
+      return (
+        <>
+          <div className="code-label">{path}</div>
+          <CodeView code={parsed.code} path={path} startLine={parsed.start} compact maxHeight={420} />
+        </>
+      );
+    }
+  }
+  if ((name === "shell" || name === "server_check") && typeof input?.command === "string") {
+    const text = decodeShell(output ?? "");
+    return (
+      <>
+        <CodeView code={input.command} path="cmd.sh" compact />
+        <Block label="Salida" text={text} />
+      </>
+    );
+  }
+  return (
+    <>
+      <Block label="Entrada" text={input} />
+      <Block label="Salida" text={output} />
+    </>
+  );
+}
+
+function Files({
+  execution,
+  version,
+  events,
+  onOpen,
+}: {
+  execution: ExecutionSummary;
+  version: number;
+  events: FlowEvent[];
+  onOpen: (path: string | null) => void;
+}) {
   const [files, setFiles] = useState<ProjectFile[]>([]);
   const [missing, setMissing] = useState(false);
-  const [open, setOpen] = useState<string | null>(null);
-  const [content, setContent] = useState<string | null>(null);
 
-  // Se recarga cuando cambian los eventos (el agente pudo escribir archivos), como mucho cada 3 s.
   useEffect(() => {
     const timer = setTimeout(() => {
       api.files(execution.execution_id).then((r) => {
@@ -277,38 +346,34 @@ function Files({ execution, version }: { execution: ExecutionSummary; version: n
       }).catch(() => setFiles([]));
     }, version ? 600 : 0);
     return () => clearTimeout(timer);
-  }, [execution.execution_id, Math.floor(version / 10)]);
+  }, [execution.execution_id, Math.floor(version / 10)]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  useEffect(() => {
-    setContent(null);
-    if (!open || IMAGE.test(open)) return;
-    api.file(execution.execution_id, open).then((r) => setContent(r.content)).catch((e) => setContent(String(e)));
-  }, [open, execution.execution_id]);
+  const touched = useMemo(() => {
+    const map = new Map<string, number>();
+    for (const e of events) {
+      if (e.kind === "tool_start" && ["write", "edit"].includes(e.data.tool) && e.data.input?.path) {
+        const path = relativePath(String(e.data.input.path), execution);
+        map.set(path, (map.get(path) ?? 0) + 1);
+      }
+    }
+    return map;
+  }, [events, execution]);
 
   if (missing) return <div className="empty-state">La carpeta del proyecto ya no existe.</div>;
   const recent = [...files].sort((a, b) => b.mtime - a.mtime);
 
   return (
     <div className="files">
-      {open && (
-        <div className="file-preview">
-          <div className="block-head">
-            <span>{open}</span>
-            <button className="link" onClick={() => setOpen(null)}>cerrar</button>
-          </div>
-          {IMAGE.test(open) ? (
-            <img src={api.fileUrl(execution.execution_id, open)} alt={open} />
-          ) : (
-            <pre>{content ?? "Cargando…"}</pre>
-          )}
-        </div>
-      )}
-      <p className="muted small">{files.length} archivos · más recientes primero</p>
+      <button className="btn primary full" onClick={() => onOpen(null)}>Abrir explorador (estilo nvim)</button>
+      <p className="muted small">{files.length} archivos · más recientes primero · ● modificado por el agente</p>
       <ul>
         {recent.map((file) => (
           <li key={file.path}>
-            <button className={`file ${open === file.path ? "selected" : ""}`} onClick={() => setOpen(file.path)}>
-              <span className="file-path">{file.path}</span>
+            <button className="file" onClick={() => onOpen(file.path)}>
+              <span className="file-path">
+                {touched.has(file.path) && <b className="tree-mark">● </b>}
+                {file.path}
+              </span>
               <span className="muted small">{bytes(file.size)}</span>
             </button>
           </li>

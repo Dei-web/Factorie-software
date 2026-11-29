@@ -42,12 +42,26 @@ export interface ExecutionSummary {
   state: ExecutionState;
 }
 
+export interface PendingInterrupt {
+  id: string;
+  kind: "question" | "approval";
+  message: string;
+  details: {
+    tool?: string;
+    command?: string;
+    rule?: string;
+    input?: unknown;
+    message?: string;
+  };
+}
+
 export interface WebStatus {
   conversation_key: string;
   busy: boolean;
+  stopping: boolean;
   execution_id: string | null;
   project: string | null;
-  pending: { interrupt_id: string; question: string } | null;
+  pending: PendingInterrupt[];
   last_response: string | null;
   last_error: string | null;
 }
@@ -81,4 +95,91 @@ export interface Span {
   status: EventStatus;
   startEvent: FlowEvent | null;
   endEvent: FlowEvent | null;
+}
+
+/* ------------------------------------------------------------ configuración */
+
+export type ShellAction = "allow" | "ask" | "deny";
+
+export interface ModelConfig {
+  base_url: string;
+  model_id: string;
+  api_key_env: string;
+  temperature: number;
+  max_tokens: number;
+  context_window: number;
+  reasoning_effort: string | null;
+  extra_params: Record<string, unknown>;
+}
+
+export interface BuiltinTools {
+  shell: boolean;
+  read: boolean;
+  write: boolean;
+  edit: boolean;
+  subagent: boolean;
+  web_fetch: boolean;
+  handoff_to_user: boolean;
+  screenshot: boolean;
+  server_check: boolean;
+  subagent_max_depth: number;
+}
+
+export interface ToolParam {
+  name: string;
+  description: string;
+  type: "string" | "integer" | "number" | "boolean";
+  required: boolean;
+}
+
+export interface CommandTool {
+  name: string;
+  description: string;
+  command: string;
+  params: ToolParam[];
+  timeout: number;
+  enabled: boolean;
+}
+
+export interface McpServer {
+  name: string;
+  transport: "stdio" | "http" | "sse";
+  command: string;
+  args: string[];
+  env: Record<string, string>;
+  url: string;
+  headers: Record<string, string>;
+  enabled: boolean;
+}
+
+export interface HookRule {
+  name: string;
+  enabled: boolean;
+  event: "before_tool" | "after_tool";
+  tool: string;
+  match: string;
+  action: "block" | "ask" | "run_command" | "note";
+  message: string;
+  command: string;
+  only_on_error: boolean;
+}
+
+export interface FactorieConfig {
+  model: ModelConfig;
+  orchestrator: { instructions: string | null; tools: BuiltinTools };
+  rules: { text: string; enabled: boolean }[];
+  terminal: { default_action: ShellAction; rules: { pattern: string; action: ShellAction; note: string }[] };
+  command_tools: CommandTool[];
+  mcp_servers: McpServer[];
+  hooks: HookRule[];
+}
+
+export interface ConfigResponse {
+  config: FactorieConfig;
+  defaults: { instructions: string };
+  catalog: {
+    builtin_tools: { id: keyof BuiltinTools; label: string; description: string }[];
+    providers: { id: string; label: string; base_url: string; api_key_env: string }[];
+  };
+  api_key_set: boolean;
 }

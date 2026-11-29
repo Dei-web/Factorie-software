@@ -1,4 +1,4 @@
-import type { FlowEvent, Overview, ProjectFile, WebStatus } from "./types";
+import type { ConfigResponse, FactorieConfig, FlowEvent, McpServer, Overview, ProjectFile, ShellAction, WebStatus } from "./types";
 
 async function request<T>(url: string, init?: RequestInit): Promise<T> {
   const response = await fetch(url, {
@@ -26,7 +26,26 @@ export const api = {
   fileUrl: (executionId: string, path: string) =>
     `/api/executions/${executionId}/file?path=${encodeURIComponent(path)}`,
   send: (text: string) => post<WebStatus>("/api/web/message", { text }),
-  reply: (text: string) => post<WebStatus>("/api/web/reply", { text }),
+  reply: (body: { interrupt_id: string; text?: string; approved?: boolean; always?: boolean }) =>
+    post<WebStatus>("/api/web/reply", body),
+  stop: () => post<WebStatus>("/api/web/stop"),
+  config: () => request<ConfigResponse>("/api/config"),
+  saveConfig: (config: FactorieConfig) =>
+    request<{ config: FactorieConfig; api_key_set: boolean }>("/api/config", {
+      method: "PUT",
+      body: JSON.stringify({ config }),
+    }),
+  setApiKey: (env: string, value: string) => post<{ ok: boolean }>("/api/config/api-key", { env, value }),
+  models: (base_url: string, api_key_env: string) =>
+    request<{ models: string[] }>(
+      `/api/config/models?base_url=${encodeURIComponent(base_url)}&api_key_env=${encodeURIComponent(api_key_env)}`,
+    ),
+  testMcp: (server: McpServer) => post<{ tools: { name: string; description: string }[] }>("/api/config/mcp-test", server),
+  testTerminal: (command: string, config: FactorieConfig) =>
+    post<{ action: ShellAction; rule: { pattern: string; note: string } | null }>("/api/config/terminal-test", {
+      command,
+      config,
+    }),
   reset: () => post<WebStatus>("/api/web/reset"),
   useProject: (name: string) => post<WebStatus>("/api/web/project", { name }),
 };

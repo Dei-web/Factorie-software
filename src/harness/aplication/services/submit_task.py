@@ -1,7 +1,9 @@
 from strands.vended_tools.handoff_to_user import HANDOFF_INTERRUPT_NAME
 
-from harness.domain.state import TaskResult
+from harness.config.agent_config import config_version
+from harness.domain.state import PendingInterrupt, TaskResult
 from harness.factorie import create_application, memory_manager, safe_project_name
+from harness.policies.hooks import APPROVAL_INTERRUPT
 
 
 class SubmitTask:
@@ -14,7 +16,7 @@ class SubmitTask:
     def __init__(self):
         # conversation_key -> proyecto fijado con /proyecto para la próxima conversación.
         self.pinned_projects = {}
-        # conversation_key -> {"agent", "execution"} (caché en proceso).
+        # conversation_key -> {"agent", "execution", ...} (caché en proceso).
         self.conversations = {}
         # execution_id -> conversation_key, para ejecuciones esperando respuesta del usuario.
         self.pending_executions = {}
@@ -22,7 +24,19 @@ class SubmitTask:
     def _get_conversation(self, conversation_key: str, description: str = ""):
         conversation = self.conversations.get(conversation_key)
 
+        # Si la configuración cambió (modelo, prompt, tools…), se reconstruye el agente.
+        # El historial no se pierde: la sesión se restaura desde disco. Con un interrupt
+        # pendiente no se toca, porque su estado vive en el agente en memoria.
+        if (
+            conversation is not None
+            and conversation["config_version"] != config_version()
+            and conversation["execution"].execution_id not in self.pending_executions
+        ):
+            self.conversations.pop(conversation_key, None)
+            conversation = None
+
         if conversation is None:
+            version = config_version()
             agent, workdir, execution, is_new, tracer = create_application(
                 conversation_key=conversation_key,
                 description=description,
@@ -34,6 +48,7 @@ class SubmitTask:
                 "execution": execution,
                 "is_new": is_new,
                 "tracer": tracer,
+                "config_version": version,
             }
             self.conversations[conversation_key] = conversation
 
@@ -70,28 +85,35 @@ class SubmitTask:
     def resume(
         self,
         execution_id: str,
-        interrupt_id: str,
-        response: str,
+        interrupt_id: str | None = None,
+        response=None,
+        responses: dict | None = None,
     ) -> TaskResult:
+        """Reanuda tras un interrupt. ``responses`` = {interrupt_id: respuesta} para varios a la vez."""
         conversation_key = self.pending_executions.get(execution_id)
 
         if conversation_key is None or conversation_key not in self.conversations:
             raise ValueError("No existe una ejecución pendiente.")
 
+        answers = dict(responses or {})
+        if interrupt_id is not None:
+            answers[interrupt_id] = response
+
         conversation = self.conversations[conversation_key]
         result = self._run(
             conversation,
-            [
-                {
-                    "interruptResponse": {
-                        "interruptId": interrupt_id,
-                        "response": response,
-                    }
-                }
-            ]
+            [{"interruptResponse": {"interruptId": iid, "response": value}} for iid, value in answers.items()],
         )
 
         return self._process_result(result, conversation_key)
+
+    def cancel(self, conversation_key: str = "cli") -> bool:
+        """Detiene la tarea en curso de la conversación (en el siguiente punto seguro)."""
+        conversation = self.conversations.get(conversation_key)
+        if conversation is None:
+            return False
+        conversation["agent"].cancel(message="Tarea detenida por el usuario.")
+        return True
 
     def reset(self, conversation_key: str = "cli") -> None:
         """Olvida la conversación: el próximo mensaje empieza una sesión nueva."""
@@ -116,26 +138,36 @@ class SubmitTask:
         execution = memory_manager.get_conversation(conversation_key)
         return None if execution is None else execution.project_name
 
+    @staticmethod
+    def _to_pending(interrupt) -> PendingInterrupt | None:
+        if interrupt.name == HANDOFF_INTERRUPT_NAME:
+            return PendingInterrupt(id=interrupt.id, kind="question", message=str(interrupt.reason))
+        if interrupt.name.startswith(APPROVAL_INTERRUPT):
+            reason = interrupt.reason if isinstance(interrupt.reason, dict) else {"message": str(interrupt.reason)}
+            return PendingInterrupt(
+                id=interrupt.id,
+                kind="approval",
+                message=str(reason.get("message", "El agente pide aprobación")),
+                details=reason,
+            )
+        return PendingInterrupt(id=interrupt.id, kind="question", message=str(interrupt.reason))
+
     def _process_result(self, result, conversation_key: str) -> TaskResult:
         execution = self.conversations[conversation_key]["execution"]
 
-        handoff = next(
-            (
-                interrupt
-                for interrupt in (result.interrupts or [])
-                if interrupt.name == HANDOFF_INTERRUPT_NAME
-            ),
-            None,
-        )
+        pending = [
+            p for p in (self._to_pending(i) for i in (result.interrupts or [])) if p is not None
+        ]
 
-        if result.stop_reason == "interrupt" and handoff:
+        if result.stop_reason == "interrupt" and pending:
             self.pending_executions[execution.execution_id] = conversation_key
-
+            first = pending[0]
             return TaskResult(
                 execution_id=execution.execution_id,
-                response=handoff.reason,
+                response=first.message,
                 interrupted=True,
-                interrupt_id=handoff.id,
+                interrupt_id=first.id,
+                interrupts=pending,
             )
 
         self.pending_executions.pop(execution.execution_id, None)
@@ -143,4 +175,5 @@ class SubmitTask:
         return TaskResult(
             execution_id=execution.execution_id,
             response=str(result),
+            cancelled=result.stop_reason == "cancelled",
         )

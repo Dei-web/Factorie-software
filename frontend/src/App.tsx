@@ -10,6 +10,15 @@ import { ago, short, STATUS_LABEL } from "./format";
 import { buildModel, splitRuns } from "./model";
 import type { Selection, Span } from "./types";
 import { useFlowData } from "./useFlowData";
+import { FileExplorer } from "./code/FileExplorer";
+import { SettingsPage } from "./settings/SettingsPage";
+
+type View = "flow" | "settings";
+
+function usePanel(key: string): [boolean, () => void] {
+  const [open, setOpen] = useState(() => localStorage.getItem(key) !== "0");
+  return [open, () => setOpen((v) => { localStorage.setItem(key, v ? "0" : "1"); return !v; })];
+}
 
 const LIVE_LABEL = { connecting: "conectando", live: "en vivo", offline: "sin conexión" };
 
@@ -22,6 +31,32 @@ export default function App() {
   const [selection, setSelection] = useState<Selection | null>(null);
   const [tab, setTab] = useState<Tab>("detail");
   const [now, setNow] = useState(() => Date.now() / 1000);
+  const [view, setView] = useState<View>(() => (location.hash === "#config" ? "settings" : "flow"));
+  const [leftOpen, toggleLeft] = usePanel("panel.left");
+  const [rightOpen, toggleRight] = usePanel("panel.right");
+  const [explorer, setExplorer] = useState<{ path: string | null } | null>(null);
+
+  useEffect(() => {
+    history.replaceState(null, "", view === "settings" ? "#config" : "#");
+  }, [view]);
+
+  useEffect(() => {
+    const onHash = () => setView(location.hash === "#config" ? "settings" : "flow");
+    window.addEventListener("hashchange", onHash);
+    return () => window.removeEventListener("hashchange", onHash);
+  }, []);
+
+  // Atajos: Alt+1 / Alt+2 abren o cierran los paneles laterales, Alt+E el explorador.
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (!e.altKey) return;
+      if (e.key === "1") { e.preventDefault(); toggleLeft(); }
+      if (e.key === "2") { e.preventDefault(); toggleRight(); }
+      if (e.key.toLowerCase() === "e" && data.selectedId) { e.preventDefault(); setExplorer({ path: null }); }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  });
 
   const runs = useMemo(() => splitRuns(data.events), [data.events]);
 
@@ -79,9 +114,15 @@ export default function App() {
     <div className="app">
       <header className="topbar">
         <div className="brand">
+          <button className={`panel-toggle ${leftOpen ? "on" : ""}`} onClick={toggleLeft} title="Mostrar/ocultar ejecuciones (Alt+1)" aria-label="Panel de ejecuciones">
+            <svg viewBox="0 0 16 16" width="16" height="16"><rect x="1.5" y="2.5" width="13" height="11" rx="2" fill="none" stroke="currentColor" /><rect x="2" y="3" width="4" height="10" fill="currentColor" opacity={leftOpen ? 0.9 : 0.2} /></svg>
+          </button>
           <span className="brand-mark" aria-hidden />
           <strong>Factorie-IA</strong>
-          <span className="brand-sub">flujo de agentes</span>
+          <nav className="view-nav">
+            <button className={view === "flow" ? "active" : ""} onClick={() => setView("flow")}>Flujo</button>
+            <button className={view === "settings" ? "active" : ""} onClick={() => setView("settings")}>Configuración</button>
+          </nav>
         </div>
         <div className="topbar-meta">
           {data.overview?.model && <span className="meta-pill">{data.overview.model}</span>}
@@ -89,17 +130,25 @@ export default function App() {
             <i />
             {LIVE_LABEL[data.live]}
           </span>
+          {view === "flow" && (
+            <button className={`panel-toggle ${rightOpen ? "on" : ""}`} onClick={toggleRight} title="Mostrar/ocultar inspector (Alt+2)" aria-label="Panel inspector">
+              <svg viewBox="0 0 16 16" width="16" height="16"><rect x="1.5" y="2.5" width="13" height="11" rx="2" fill="none" stroke="currentColor" /><rect x="10" y="3" width="4" height="10" fill="currentColor" opacity={rightOpen ? 0.9 : 0.2} /></svg>
+            </button>
+          )}
         </div>
       </header>
 
-      <div className="layout">
-        <Sidebar
+      {view === "settings" ? (
+        <SettingsPage />
+      ) : (
+      <div className={`layout ${leftOpen ? "" : "no-left"} ${rightOpen ? "" : "no-right"}`}>
+        {leftOpen && <Sidebar
           executions={data.overview?.executions ?? []}
           selectedId={data.selectedId}
           onSelect={(id) => void data.select(id)}
           follow={data.follow}
           onFollow={data.setFollow}
-        />
+        />}
 
         <main className="main">
           <section className="exec-header">
@@ -112,6 +161,11 @@ export default function App() {
                 </p>
               )}
             </div>
+            {execution && (
+              <button className="btn" onClick={() => setExplorer({ path: null })} title="Explorador de archivos (Alt+E)">
+                Archivos
+              </button>
+            )}
             {runs.length > 0 && (
               <div className="runs" role="tablist" aria-label="Peticiones">
                 <button className={`chip ${runIndex === "all" ? "active" : ""}`} onClick={() => setRunIndex("all")}>
@@ -234,7 +288,7 @@ export default function App() {
           />
         </main>
 
-        <Inspector
+        {rightOpen && <Inspector
           tab={tab}
           onTab={setTab}
           model={model}
@@ -245,8 +299,20 @@ export default function App() {
             if (s?.type === "agent") setAgentFilter(s.agentId);
           }}
           spansByRef={spansByRef}
-        />
+          onOpenFile={(path) => setExplorer({ path })}
+        />}
       </div>
+      )}
+
+      {explorer && execution && (
+        <FileExplorer
+          executionId={execution.execution_id}
+          projectName={execution.project_name}
+          events={data.events}
+          initialPath={explorer.path}
+          onClose={() => setExplorer(null)}
+        />
+      )}
     </div>
   );
 }
