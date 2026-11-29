@@ -107,3 +107,28 @@ class MemoryRepository:
                 "DELETE FROM conversations WHERE conversation_key = ?",
                 (conversation_key,),
             )
+
+    def list_executions(self) -> list[dict]:
+        """Todas las ejecuciones (más recientes primero) con la conversación que las usa, si alguna."""
+        with self._connect() as connection:
+            rows = connection.execute("""
+                SELECT e.execution_id, e.project_name, e.data, e.updated_at,
+                       c.conversation_key
+                FROM executions e
+                LEFT JOIN conversations c ON c.execution_id = e.execution_id
+                ORDER BY e.updated_at DESC
+            """).fetchall()
+
+        result = []
+        for row in rows:
+            execution = ExecutionMemory.model_validate_json(row["data"])
+            result.append(
+                {
+                    "execution_id": row["execution_id"],
+                    "project_name": row["project_name"],
+                    "workdir": execution.workdir,
+                    "updated_at": row["updated_at"],
+                    "conversation_key": row["conversation_key"],
+                }
+            )
+        return result

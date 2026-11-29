@@ -430,8 +430,10 @@ dependencies = [
     { name = "mcp" },
     { name = "python-dotenv" },
     { name = "python-telegram-bot" },
+    { name = "starlette" },
     { name = "strands-harness", extra = ["openai"] },
     { name = "strands-shell" },
+    { name = "uvicorn" },
 ]
 
 [package.metadata]
@@ -439,8 +441,10 @@ requires-dist = [
     { name = "mcp", specifier = ">=2.3.0" },
     { name = "python-dotenv", specifier = ">=1.2.4" },
     { name = "python-telegram-bot", specifier = ">=22.8" },
+    { name = "starlette", specifier = ">=1.0" },
     { name = "strands-harness", extras = ["openai"], specifier = ">=0.3.3" },
     { name = "strands-shell", specifier = ">=0.5.0" },
+    { name = "uvicorn", specifier = ">=0.30" },
 ]
 
 [[package]]

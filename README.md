@@ -52,6 +52,17 @@ Factorie> agrégale autenticación con JWT
 | `/proyecto`          | Muestra el proyecto actual                                |
 | `exit`               | Sale                                                      |
 
+### Panel web (flujo de agentes)
+
+Panel en React para seguir en vivo cómo interactúan el orquestador y sus subagentes: mapa de delegaciones, línea de tiempo por agente (modelo, tools, esperas), fallos, tokens, tareas (`todo_write`) y archivos del proyecto. También permite enviar tareas y responder cuando el agente pregunta.
+
+```bash
+cd frontend && npm install && npm run build && cd ..
+uv run harness-web          # http://127.0.0.1:8765
+```
+
+Los eventos se guardan en `data/harness.db`, así que el panel muestra también en vivo lo que lances desde la CLI o Telegram. En desarrollo: `uv run harness-web` y, en otra terminal, `cd frontend && npm run dev` (http://localhost:5173).
+
 Para usar Telegram, cambia `run_cli()` por `run_telegram_bot()` en `src/harness/main.py`.
 
 ## Estructura

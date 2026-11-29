@@ -9,10 +9,14 @@ from strands.storage import LocalFileStorage
 from harness.agents.orchester import create_orchestrator
 from harness.config.settings import GENERATED_PROJECTS_DIR
 from harness.memory.manager import MemoryManager
+from harness.observability.store import FlowEventStore
+from harness.observability.tracer import FlowTracer
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 
 memory_manager = MemoryManager(PROJECT_ROOT / "data" / "harness.db")
+
+flow_store = FlowEventStore(PROJECT_ROOT / "data" / "harness.db")
 
 session_storage = LocalFileStorage(
     base_dir=str(PROJECT_ROOT / "data" / "strands_sessions")
@@ -71,10 +75,13 @@ def create_application(
         save_latest_on="message",
     )
 
+    tracer = FlowTracer(execution.execution_id, flow_store)
+
     agent = create_orchestrator(
         session_manager=session_manager,
         workdir=workdir,
         storage=session_storage,
+        hooks=[tracer],
     )
 
-    return agent, workdir, execution, is_new
+    return agent, workdir, execution, is_new, tracer

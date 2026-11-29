@@ -10,7 +10,7 @@ from harness.tools.server_check import make_server_check_tool
 from harness.tools.workdir_sandbox import WorkdirSandbox
 
 
-def create_orchestrator(session_manager, workdir: Path, storage=None):
+def create_orchestrator(session_manager, workdir: Path, storage=None, hooks=None):
     return create_harness(
         name="factorie_agent",
         model=model,
@@ -25,6 +25,8 @@ def create_orchestrator(session_manager, workdir: Path, storage=None):
         },
         tools=[handoff_to_user, make_screenshot_tool(workdir), make_server_check_tool(workdir)],
         session=session_manager,
+        # Se reenvían también a los subagentes: el panel web ve todo el flujo.
+        hooks=list(hooks or []),
         storage=storage,
         sandbox=WorkdirSandbox(workdir),
         # Memoria/skills del harness apagadas: evitan llamadas extra al modelo gratuito

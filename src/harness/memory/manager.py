@@ -41,3 +41,6 @@ class MemoryManager:
 
     def save_execution(self, execution: ExecutionMemory):
         self.repository.save(execution)
+
+    def list_executions(self) -> list[dict]:
+        return self.repository.list_executions()

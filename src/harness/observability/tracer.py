@@ -1,0 +1,355 @@
+"""Hook de Strands que registra cómo interactúan los agentes de una ejecución.
+
+Se engancha al orquestador y, como ``strands-harness`` reenvía los ``hooks`` a los subagentes
+que crea la tool ``subagent``, también a cada hijo. Así cada evento queda atribuido al agente
+que lo produjo y cada hijo enlazado con la llamada ``subagent`` que lo lanzó.
+
+Tipos de evento (``kind``):
+  run_start / run_end      una petición del usuario al orquestador (inicio y fin)
+  handoff                  el orquestador pide información al usuario
+  agent_start / agent_end  un subagente empieza / termina su tarea
+  model                    una llamada al modelo (duración, motivo de parada, error)
+  thought                  texto que escribe un agente entre llamadas a tools
+  tool_start / tool_end    una tool (entrada, salida, duración, error)
+  exception                excepción no controlada que rompió la petición
+"""
+
+import threading
+import time
+from typing import Any
+from uuid import uuid4
+
+from strands.hooks import (
+    AfterInvocationEvent,
+    AfterModelCallEvent,
+    AfterToolCallEvent,
+    BeforeInvocationEvent,
+    BeforeModelCallEvent,
+    BeforeToolCallEvent,
+    HookProvider,
+    HookRegistry,
+    MessageAddedEvent,
+)
+
+from harness.observability.store import FlowEventStore
+
+ROOT_AGENT_ID = "orquestador"
+SUBAGENT_TOOL = "subagent"
+MAX_TEXT = 6000
+
+
+def _truncate(value: Any, limit: int = MAX_TEXT) -> Any:
+    if isinstance(value, str):
+        return value if len(value) <= limit else value[:limit] + f"… [+{len(value) - limit} caracteres]"
+    if isinstance(value, dict):
+        return {k: _truncate(v, limit) for k, v in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_truncate(v, limit) for v in value[:200]]
+    return value
+
+
+def _content_text(content: list[dict[str, Any]] | None) -> str:
+    parts = []
+    for block in content or []:
+        if "text" in block:
+            parts.append(block["text"])
+        elif "json" in block:
+            parts.append(str(block["json"]))
+        elif "image" in block:
+            parts.append("[imagen]")
+    return "\n".join(parts)
+
+
+def _messages_text(messages: Any) -> str:
+    if isinstance(messages, str):
+        return messages
+    texts = []
+    for message in messages or []:
+        if isinstance(message, dict):
+            texts.append(_content_text(message.get("content")))
+    return "\n".join(t for t in texts if t)
+
+
+def _usage(agent: Any) -> dict[str, int]:
+    try:
+        usage = agent.event_loop_metrics.accumulated_usage
+        return {
+            "input": int(usage.get("inputTokens", 0)),
+            "output": int(usage.get("outputTokens", 0)),
+            "total": int(usage.get("totalTokens", 0)),
+        }
+    except Exception:
+        return {"input": 0, "output": 0, "total": 0}
+
+
+def _usage_delta(after: dict[str, int], before: dict[str, int]) -> dict[str, int]:
+    return {k: max(0, after.get(k, 0) - before.get(k, 0)) for k in ("input", "output", "total")}
+
+
+class _AgentInfo:
+    __slots__ = ("agent_id", "name", "parent_id", "call_id", "started", "usage_start", "model_started")
+
+    def __init__(self, agent_id: str, name: str, parent_id: str | None, call_id: str | None):
+        self.agent_id = agent_id
+        self.name = name
+        self.parent_id = parent_id
+        self.call_id = call_id
+        self.started = 0.0
+        self.usage_start: dict[str, int] = {}
+        self.model_started = 0.0
+
+
+class FlowTracer(HookProvider):
+    def __init__(self, execution_id: str, store: FlowEventStore):
+        self.execution_id = execution_id
+        self.store = store
+        self._lock = threading.RLock()
+        # id(agent) -> _AgentInfo
+        self._agents: dict[int, _AgentInfo] = {}
+        # Llamadas a `subagent` en curso aún sin hijo asignado: [(call_id, parent_id, task)]
+        self._pending_calls: list[tuple[str, str, str]] = []
+        self._tool_started: dict[str, float] = {}
+        self._child_count = 0
+
+    # ------------------------------------------------------------------ registro
+    def register_hooks(self, registry: HookRegistry, **kwargs: Any) -> None:
+        registry.add_callback(BeforeInvocationEvent, self._before_invocation)
+        registry.add_callback(AfterInvocationEvent, self._after_invocation)
+        registry.add_callback(BeforeModelCallEvent, self._before_model)
+        registry.add_callback(AfterModelCallEvent, self._after_model)
+        registry.add_callback(BeforeToolCallEvent, self._before_tool)
+        registry.add_callback(AfterToolCallEvent, self._after_tool)
+        registry.add_callback(MessageAddedEvent, self._message_added)
+
+    def _emit(self, info: _AgentInfo, kind: str, **fields: Any) -> None:
+        try:
+            self.store.add(
+                self.execution_id,
+                agent_id=info.agent_id,
+                agent_name=info.name,
+                parent_agent_id=info.parent_id,
+                kind=kind,
+                **fields,
+            )
+        except Exception:
+            # La observabilidad nunca debe tumbar al agente.
+            pass
+
+    def _info(self, agent: Any) -> _AgentInfo | None:
+        return self._agents.get(id(agent))
+
+    def _resolve_agent(self, agent: Any, prompt_text: str) -> _AgentInfo:
+        """Identifica al agente: el orquestador, o un hijo de una llamada `subagent` pendiente."""
+        with self._lock:
+            info = self._agents.get(id(agent))
+            if info is not None:
+                return info
+
+            if not self._pending_calls:
+                info = _AgentInfo(ROOT_AGENT_ID, "Orquestador", None, None)
+            else:
+                match = next(
+                    (call for call in self._pending_calls if call[2] and call[2][:200] in prompt_text),
+                    self._pending_calls[0],
+                )
+                self._pending_calls.remove(match)
+                call_id, parent_id, _task = match
+                self._child_count += 1
+                info = _AgentInfo(
+                    f"sub-{uuid4().hex[:6]}", f"Subagente {self._child_count}", parent_id, call_id
+                )
+            self._agents[id(agent)] = info
+            return info
+
+    # ---------------------------------------------------------------- invocación
+    def _before_invocation(self, event: BeforeInvocationEvent) -> None:
+        prompt_text = _messages_text(event.messages)
+        info = self._resolve_agent(event.agent, prompt_text)
+        info.started = time.time()
+        info.usage_start = _usage(event.agent)
+
+        is_resume = isinstance(event.messages, list) and any(
+            isinstance(block, dict) and "interruptResponse" in block
+            for message in event.messages
+            for block in (message.get("content", []) if isinstance(message, dict) else [])
+        )
+
+        if info.parent_id is None:
+            self._emit(
+                info,
+                "run_start",
+                status="running",
+                title=(
+                    "Respuesta del usuario" if is_resume
+                    else "Nueva petición" if prompt_text.strip()
+                    else "Continuación automática"
+                ),
+                data={"prompt": _truncate(prompt_text), "resume": is_resume},
+            )
+        else:
+            self._emit(
+                info,
+                "agent_start",
+                status="running",
+                title=f"{info.name} recibe la tarea",
+                ref=info.call_id,
+                data={"task": _truncate(prompt_text)},
+            )
+
+    def _after_invocation(self, event: AfterInvocationEvent) -> None:
+        info = self._info(event.agent)
+        if info is None:
+            return
+        result = event.result
+        duration = time.time() - info.started if info.started else None
+        usage = _usage_delta(_usage(event.agent), info.usage_start)
+        stop_reason = getattr(result, "stop_reason", None)
+        text = ""
+        if result is not None:
+            try:
+                text = str(result)
+            except Exception:
+                text = ""
+
+        data = {
+            "stop_reason": stop_reason,
+            "duration": duration,
+            "usage": usage,
+            "response": _truncate(text),
+        }
+
+        if info.parent_id is None and stop_reason == "interrupt":
+            interrupts = getattr(result, "interrupts", None) or []
+            data["interrupts"] = [
+                {"id": i.id, "name": i.name, "reason": _truncate(str(i.reason))} for i in interrupts
+            ]
+            reason = next((str(i.reason) for i in interrupts), "")
+            self._emit(info, "handoff", status="waiting", title="Espera respuesta del usuario",
+                       data={**data, "reason": _truncate(reason)})
+            return
+
+        failed = result is None or stop_reason in {"max_tokens", "guardrail_intervened"}
+        status = "error" if failed else "ok"
+        if info.parent_id is None:
+            title = "Petición terminada" if not failed else "La petición terminó con fallo"
+            self._emit(info, "run_end", status=status, title=title, data=data)
+        else:
+            title = f"{info.name} entrega su resultado" if not failed else f"{info.name} falló"
+            self._emit(info, "agent_end", status=status, title=title, ref=info.call_id, data=data)
+
+    # --------------------------------------------------------------------- modelo
+    def _before_model(self, event: BeforeModelCallEvent) -> None:
+        info = self._info(event.agent)
+        if info is not None:
+            info.model_started = time.time()
+
+    def _after_model(self, event: AfterModelCallEvent) -> None:
+        info = self._info(event.agent)
+        if info is None:
+            return
+        duration = time.time() - info.model_started if info.model_started else None
+        if event.exception is not None:
+            self._emit(
+                info,
+                "model",
+                status="error",
+                title=f"Error del modelo: {type(event.exception).__name__}",
+                data={"duration": duration, "error": _truncate(str(event.exception))},
+            )
+            return
+        stop_reason = event.stop_response.stop_reason if event.stop_response else None
+        self._emit(
+            info,
+            "model",
+            status="error" if stop_reason == "max_tokens" else "ok",
+            title="Llamada al modelo",
+            data={"duration": duration, "stop_reason": stop_reason},
+        )
+
+    def _message_added(self, event: MessageAddedEvent) -> None:
+        info = self._info(event.agent)
+        message = event.message or {}
+        if info is None or message.get("role") != "assistant":
+            return
+        text = "\n".join(b["text"] for b in message.get("content", []) if "text" in b).strip()
+        if text:
+            self._emit(info, "thought", title="Mensaje del agente", data={"text": _truncate(text)})
+
+    # ---------------------------------------------------------------------- tools
+    def _before_tool(self, event: BeforeToolCallEvent) -> None:
+        info = self._info(event.agent)
+        if info is None:
+            return
+        tool_use = event.tool_use
+        call_id = tool_use.get("toolUseId", "")
+        name = tool_use.get("name", "?")
+        tool_input = tool_use.get("input") or {}
+        self._tool_started[call_id] = time.time()
+
+        if name == SUBAGENT_TOOL:
+            task = tool_input.get("task", "") if isinstance(tool_input, dict) else ""
+            with self._lock:
+                self._pending_calls.append((call_id, info.agent_id, task))
+
+        self._emit(
+            info,
+            "tool_start",
+            status="running",
+            title=name,
+            ref=call_id,
+            data={"tool": name, "input": _truncate(tool_input), "missing": event.selected_tool is None},
+        )
+
+    def _after_tool(self, event: AfterToolCallEvent) -> None:
+        info = self._info(event.agent)
+        if info is None:
+            return
+        tool_use = event.tool_use
+        call_id = tool_use.get("toolUseId", "")
+        name = tool_use.get("name", "?")
+        started = self._tool_started.pop(call_id, None)
+        duration = event.duration if event.duration is not None else (
+            time.time() - started if started else None
+        )
+        result = event.result or {}
+        output = _content_text(result.get("content"))
+
+        if name == SUBAGENT_TOOL:
+            with self._lock:
+                self._pending_calls = [c for c in self._pending_calls if c[0] != call_id]
+
+        failed = result.get("status") == "error" or event.exception is not None
+        error = None
+        if event.exception is not None:
+            error = f"{type(event.exception).__name__}: {event.exception}"
+        elif failed:
+            error = output
+        if event.cancel_message:
+            error = event.cancel_message
+
+        self._emit(
+            info,
+            "tool_end",
+            status="error" if failed else "ok",
+            title=name,
+            ref=call_id,
+            data={
+                "tool": name,
+                "duration": duration,
+                "output": _truncate(output),
+                "error": _truncate(error) if error else None,
+                "cancelled": bool(event.cancel_message),
+            },
+        )
+
+    # ------------------------------------------------------------- desde el servicio
+    def record_failure(self, error: BaseException) -> None:
+        """Error que rompió la petición completa (excepción no controlada)."""
+        info = _AgentInfo(ROOT_AGENT_ID, "Orquestador", None, None)
+        self._emit(
+            info,
+            "exception",
+            status="error",
+            title=f"Excepción: {type(error).__name__}",
+            data={"error": _truncate(str(error))},
+        )

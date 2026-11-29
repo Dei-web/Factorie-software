@@ -23,7 +23,7 @@ class SubmitTask:
         conversation = self.conversations.get(conversation_key)
 
         if conversation is None:
-            agent, workdir, execution, is_new = create_application(
+            agent, workdir, execution, is_new, tracer = create_application(
                 conversation_key=conversation_key,
                 description=description,
                 project_name=self.pinned_projects.pop(conversation_key, None),
@@ -33,6 +33,7 @@ class SubmitTask:
                 "workdir": workdir,
                 "execution": execution,
                 "is_new": is_new,
+                "tracer": tracer,
             }
             self.conversations[conversation_key] = conversation
 
@@ -55,8 +56,16 @@ class SubmitTask:
             prompt = description
         conversation["is_new"] = False
 
-        result = agent(prompt)
+        result = self._run(conversation, prompt)
         return self._process_result(result, conversation_key)
+
+    @staticmethod
+    def _run(conversation, prompt):
+        try:
+            return conversation["agent"](prompt)
+        except Exception as error:
+            conversation["tracer"].record_failure(error)
+            raise
 
     def resume(
         self,
@@ -69,8 +78,9 @@ class SubmitTask:
         if conversation_key is None or conversation_key not in self.conversations:
             raise ValueError("No existe una ejecución pendiente.")
 
-        agent = self.conversations[conversation_key]["agent"]
-        result = agent(
+        conversation = self.conversations[conversation_key]
+        result = self._run(
+            conversation,
             [
                 {
                     "interruptResponse": {
