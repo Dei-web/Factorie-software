@@ -1,5 +1,6 @@
 import { useMemo } from "react";
 import { clock, duration, short, toolSummary } from "../format";
+import { taskText } from "../model";
 import type { FlowEvent } from "../types";
 
 export type EventFilter = "all" | "error" | "tool" | "thought" | "model" | "flow";
@@ -24,6 +25,8 @@ const ICON: Record<string, string> = {
   tool_start: "⚙",
   tool_end: "⚙",
   exception: "!",
+  routing: "⇄",
+  budget: "$",
 };
 
 function matches(event: FlowEvent, filter: EventFilter) {
@@ -37,7 +40,7 @@ function matches(event: FlowEvent, filter: EventFilter) {
     case "model":
       return event.kind === "model";
     case "flow":
-      return ["run_start", "run_end", "handoff", "agent_start", "agent_end", "exception"].includes(event.kind);
+      return ["run_start", "run_end", "handoff", "agent_start", "agent_end", "exception", "routing", "budget"].includes(event.kind);
     default:
       return true;
   }
@@ -47,7 +50,7 @@ function summary(event: FlowEvent): string {
   const d = event.data;
   switch (event.kind) {
     case "run_start":
-      return short(d.prompt, 140);
+      return short(taskText(String(d.prompt ?? "")), 140);
     case "run_end":
     case "agent_end":
       return short(d.error ?? d.response, 140);
@@ -65,6 +68,10 @@ function summary(event: FlowEvent): string {
       return d.error ? short(d.error, 140) : short(d.output, 140);
     case "exception":
       return short(d.error, 140);
+    case "routing":
+      return short(`${d.reason}${d.signals?.length ? " · " + d.signals.join(", ") : ""}`, 160);
+    case "budget":
+      return `${Number(d.spent).toLocaleString("es")} de ${Number(d.budget).toLocaleString("es")} tokens`;
   }
   return "";
 }

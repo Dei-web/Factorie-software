@@ -65,6 +65,7 @@ def _key_status(env_name: str) -> bool:
 
 async def get_config(request: Request):
     from harness.prompts.prompt_agent import AGENT_INSTRUCTIONS
+    from harness.prompts.compact import COMPACT_ORCHESTRATOR, COMPACT_SPECIALIST_PROMPTS
     from harness.prompts.team import (
         DEFAULT_SPECIALIST_PROMPTS,
         DEFAULT_TEAM_ORCHESTRATOR,
@@ -80,6 +81,8 @@ async def get_config(request: Request):
                 "instructions": AGENT_INSTRUCTIONS,
                 "team_instructions": DEFAULT_TEAM_ORCHESTRATOR,
                 "specialists": DEFAULT_SPECIALIST_PROMPTS,
+                "team_instructions_compact": COMPACT_ORCHESTRATOR,
+                "specialists_compact": COMPACT_SPECIALIST_PROMPTS,
             },
             "catalog": {
                 "builtin_tools": BUILTIN_TOOLS,
@@ -162,6 +165,26 @@ async def test_terminal(request: Request):
     return JSONResponse({"action": action, "rule": rule.model_dump() if rule else None})
 
 
+async def test_route(request: Request):
+    """Vista previa del modo auto para una tarea (solo reglas, sin llamar al modelo)."""
+    from pathlib import Path
+
+    from harness.routing import score_task
+
+    body = await request.json()
+    config = FactorieConfig.model_validate(body["config"]) if body.get("config") else load_config()
+    routing = config.team.routing
+    # Como proyecto nuevo (carpeta vacía), que es cuando se decide el modo.
+    score, signals = score_task(str(body.get("task", "")), Path("/nonexistent-factorie-preview"))
+    if score >= routing.team_threshold:
+        decision = "team"
+    elif score <= routing.single_threshold:
+        decision = "single"
+    else:
+        decision = "doubtful"
+    return JSONResponse({"score": score, "signals": signals, "decision": decision})
+
+
 routes = [
     Route("/api/config", get_config),
     Route("/api/config", put_config, methods=["PUT"]),
@@ -169,4 +192,5 @@ routes = [
     Route("/api/config/models", list_models),
     Route("/api/config/mcp-test", test_mcp, methods=["POST"]),
     Route("/api/config/terminal-test", test_terminal, methods=["POST"]),
+    Route("/api/config/route-test", test_route, methods=["POST"]),
 ]

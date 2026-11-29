@@ -27,5 +27,11 @@ class ExecutionMemory(BaseModel):
     project_name: str
     workdir: str
     current_phase: str
+    # Modo con el que trabaja esta conversación ("single" | "team"); en modo auto se decide
+    # una vez, al empezar, y se mantiene en los mensajes siguientes.
+    mode: str | None = None
+    mode_reason: str | None = None
+    # Puntuación de la tarea inicial (routing.score_task): decide también si usar `todo_write`.
+    mode_score: int | None = None
     tasks: list[TaskMemory] = Field(default_factory=list)
     updated_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))

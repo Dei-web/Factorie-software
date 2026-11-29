@@ -5,6 +5,7 @@ El apéndice se añade siempre, también a los prompts personalizados desde el p
 el agente sepa con qué herramientas cuenta de verdad.
 """
 
+from harness.prompts.compact import COMPACT_ORCHESTRATOR, COMPACT_SPECIALIST_PROMPTS
 from harness.prompts.promp_coding import CODING_SYSTEM_PROMPT
 from harness.prompts.prompt_orchester import ORCHESTER_SYSTEM_PROMPT
 from harness.prompts.prompt_spec_writer import SPEC_WRITER_SYSTEM_PROMPT
@@ -108,9 +109,23 @@ def specialist_appendix(key: str, tools: list[str], workdir: str) -> str:
 """
 
 
-def build_team_orchestrator_prompt(custom: str | None, enabled: list[str], rules: list[str], workdir: str) -> str:
-    return (custom or DEFAULT_TEAM_ORCHESTRATOR) + orchestrator_appendix(enabled, workdir) + _rules_block(rules)
+def default_orchestrator_prompt(style: str = "compact") -> str:
+    return COMPACT_ORCHESTRATOR if style == "compact" else DEFAULT_TEAM_ORCHESTRATOR
 
 
-def build_specialist_prompt(key: str, custom: str | None, tools: list[str], rules: list[str], workdir: str) -> str:
-    return (custom or DEFAULT_SPECIALIST_PROMPTS[key]) + specialist_appendix(key, tools, workdir) + _rules_block(rules)
+def default_specialist_prompt(key: str, style: str = "compact") -> str:
+    return (COMPACT_SPECIALIST_PROMPTS if style == "compact" else DEFAULT_SPECIALIST_PROMPTS)[key]
+
+
+def build_team_orchestrator_prompt(
+    custom: str | None, enabled: list[str], rules: list[str], workdir: str, style: str = "compact"
+) -> str:
+    base = custom or default_orchestrator_prompt(style)
+    return base + orchestrator_appendix(enabled, workdir) + _rules_block(rules)
+
+
+def build_specialist_prompt(
+    key: str, custom: str | None, tools: list[str], rules: list[str], workdir: str, style: str = "compact"
+) -> str:
+    base = custom or default_specialist_prompt(key, style)
+    return base + specialist_appendix(key, tools, workdir) + _rules_block(rules)

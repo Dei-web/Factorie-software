@@ -567,3 +567,17 @@ input[type="range"] { accent-color: var(--accent); width: 100%; }
 .specialist-prompt { display: flex; flex-direction: column; gap: 8px; }
 .specialist-prompt .link { align-self: flex-start; }
 .inline-actions { display: flex; gap: 6px; }
+
+/* ================================================================ ahorro / auto */
+.saving-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(290px, 1fr)); gap: 12px; }
+.saving-card { background: var(--bg-2); border: 1px solid var(--line); border-radius: 10px; padding: 12px 14px; display: flex; flex-direction: column; gap: 10px; align-items: flex-start; }
+.saving-card h4 { font-size: 13px; }
+.saving-card p { margin: 0; }
+.saving-card .input { max-width: 200px; }
+.routing-panel { display: flex; flex-direction: column; gap: 10px; background: var(--bg-2); border: 1px solid var(--line); border-radius: 10px; padding: 12px 14px; }
+.routing-controls { display: flex; gap: 20px; align-items: flex-end; flex-wrap: wrap; }
+.r-team { color: var(--sub); } .r-single { color: var(--ok); } .r-doubtful { color: var(--wait); }
+.mode-chip { display: inline-flex; align-items: center; gap: 6px; font-size: 11px; padding: 2px 8px; border-radius: 99px; border: 1px solid var(--line-2); color: var(--muted); }
+.mode-chip.m-team { border-color: rgba(90, 209, 196, 0.5); color: var(--sub); }
+.mode-chip.m-single { border-color: rgba(74, 222, 128, 0.4); color: var(--ok); }
+.settings-section > .segmented { align-self: flex-start; }

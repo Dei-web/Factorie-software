@@ -63,8 +63,34 @@ def build_instructions(config: FactorieConfig, workdir: Path | None = None) -> s
     return instructions
 
 
-def create_orchestrator(session_manager, workdir: Path, storage=None, hooks=None, config=None):
+# Estrategia de contexto «ahorro»: recorta resultados de tools grandes (>2500 tokens) a una vista
+# previa y aparta los de hace más de 5 mensajes; ambos quedan guardados y el agente puede
+# recuperarlos con `retrieve_context`. Resume lo antiguo al 70 % y protege de desbordes.
+SAVER_STRATEGIES = [
+    "large_tool_offloading",
+    "stale_tool_cleanup",
+    "proactive_summarization",
+    "overflow_protection",
+]
+
+
+def context_manager_option(config: FactorieConfig):
+    if config.optimization.context_strategy == "saver":
+        # Un dict nuevo por agente: create_harness crea un ContextManager propio para cada uno.
+        return {"strategies": list(SAVER_STRATEGIES)}
+    return "auto"
+
+
+def _plugins(todos: bool) -> list[str]:
+    # "environment" da al agente el contexto del sistema; "todos" añade `todo_write`.
+    return ["todos", "environment"] if todos else ["environment"]
+
+
+def create_orchestrator(
+    session_manager, workdir: Path, storage=None, hooks=None, config=None, mode=None, single_todos=True
+):
     config = config or load_config()
+    mode = mode or (config.team.mode if config.team.mode != "auto" else "single")
     # Se reenvían a los subagentes: el panel ve todo el flujo y las políticas les aplican igual.
     all_hooks = [*(hooks or []), PolicyHooks(config, workdir, run_env=clean_env())]
     command_tools = [
@@ -72,13 +98,15 @@ def create_orchestrator(session_manager, workdir: Path, storage=None, hooks=None
     ]
     mcp_clients = [build_mcp_client(server) for server in config.mcp_servers if server.enabled]
 
-    if config.team.mode == "team" and any(s.enabled for s in config.team.specialists.values()):
+    if mode == "team" and any(s.enabled for s in config.team.specialists.values()):
         return _create_team(config, session_manager, workdir, storage, all_hooks, command_tools, mcp_clients)
-    return _create_single(config, session_manager, workdir, storage, all_hooks, command_tools, mcp_clients)
+    return _create_single(
+        config, session_manager, workdir, storage, all_hooks, command_tools, mcp_clients, single_todos
+    )
 
 
 # --------------------------------------------------------------------------- agente único
-def _create_single(config, session_manager, workdir, storage, hooks, command_tools, mcp_clients):
+def _create_single(config, session_manager, workdir, storage, hooks, command_tools, mcp_clients, todos=True):
     flags = config.orchestrator.tools
     builtin_tools: dict = {
         "*": False,
@@ -104,12 +132,14 @@ def _create_single(config, session_manager, workdir, storage, hooks, command_too
         model=build_model(config.model),
         instructions=build_instructions(config, workdir),
         builtin_tools=builtin_tools,
+        builtin_plugins=_plugins(todos),
         tools=tools,
         session=session_manager,
         storage=storage,
         sandbox=WorkdirSandbox(workdir),
         hooks=hooks,
         background_tasks=False,
+        context_manager=context_manager_option(config),
         # Memoria/skills del harness apagadas: evitan llamadas extra al modelo gratuito
         # y no cargan skills de herramientas que no están instaladas.
         memory=False,
@@ -147,13 +177,18 @@ def make_specialist_builder(config: FactorieConfig, workdir: Path, hooks: list, 
         return create_harness(
             name=key,
             model=build_model(model_config),
-            instructions=build_specialist_prompt(key, specialist.instructions, granted, rules, str(workdir)),
+            instructions=build_specialist_prompt(
+                key, specialist.instructions, granted, rules, str(workdir), config.optimization.prompt_style
+            ),
             # Sin `subagent`: los especialistas no delegan.
             builtin_tools={"*": False, **{name: name in granted for name in _BUILTIN_FILE_TOOLS}},
+            # Ya reciben una tarea acotada: la lista de tareas solo si se fuerza en Configuración.
+            builtin_plugins=_plugins(config.optimization.todos == "always"),
             tools=tools,
             sandbox=WorkdirSandbox(workdir),
             hooks=hooks,
             background_tasks=False,
+            context_manager=context_manager_option(config),
             memory=False,
             skills=False,
         )
@@ -186,16 +221,19 @@ def _create_team(config, session_manager, workdir, storage, hooks, command_tools
         name="orquestador",
         model=build_model(config.model),
         instructions=build_team_orchestrator_prompt(
-            config.team.instructions, enabled, _active_rules(config), str(workdir)
+            config.team.instructions, enabled, _active_rules(config), str(workdir), config.optimization.prompt_style
         ),
         # El orquestador no escribe código ni ejecuta comandos: solo lee y delega.
         builtin_tools={"*": False, "read": True},
+        # El orquestador sí lleva la lista: le sirve para seguir qué agente hace qué.
+        builtin_plugins=_plugins(config.optimization.todos != "never"),
         tools=[make_team_tool(config, builder), handoff_to_user],
         session=session_manager,
         storage=storage,
         sandbox=WorkdirSandbox(workdir),
         hooks=hooks,
         background_tasks=False,
+        context_manager=context_manager_option(config),
         memory=False,
         skills=False,
     )

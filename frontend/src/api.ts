@@ -41,6 +41,11 @@ export const api = {
       `/api/config/models?base_url=${encodeURIComponent(base_url)}&api_key_env=${encodeURIComponent(api_key_env)}`,
     ),
   testMcp: (server: McpServer) => post<{ tools: { name: string; description: string }[] }>("/api/config/mcp-test", server),
+  testRoute: (task: string, config: FactorieConfig) =>
+    post<{ score: number; signals: string[]; decision: "team" | "single" | "doubtful" }>("/api/config/route-test", {
+      task,
+      config,
+    }),
   testTerminal: (command: string, config: FactorieConfig) =>
     post<{ action: ShellAction; rule: { pattern: string; note: string } | null }>("/api/config/terminal-test", {
       command,

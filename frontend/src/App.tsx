@@ -77,6 +77,8 @@ export default function App() {
 
   const scoped = runIndex === "all" ? data.events : runs[runIndex]?.events ?? data.events;
   const model = useMemo(() => buildModel(scoped, now), [scoped, now]);
+  // El modo se decide al principio de la conversación: se busca en todos los eventos.
+  const fullModel = useMemo(() => buildModel(data.events), [data.events]);
 
   // Reloj para que las barras "en curso" crezcan mientras el agente trabaja.
   useEffect(() => {
@@ -157,6 +159,15 @@ export default function App() {
               {execution && (
                 <p className="muted">
                   <span className={`status-pill p-${execution.state}`}>{STATUS_LABEL[execution.state]}</span>
+                  {fullModel.routing && (
+                    <span
+                      className={`mode-chip m-${fullModel.routing.mode}`}
+                      title={[fullModel.routing.reason, ...(fullModel.routing.signals ?? [])].join("\n")}
+                    >
+                      {fullModel.routing.mode === "team" ? "◇ equipo" : "● agente único"}
+                      {fullModel.routing.configured === "auto" ? " · auto" : ""}
+                    </span>
+                  )}
                   {" "}{runs.length} {runs.length === 1 ? "petición" : "peticiones"} · última actividad {ago(execution.last_ts)}
                 </p>
               )}

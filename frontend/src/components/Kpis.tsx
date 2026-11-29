@@ -14,7 +14,12 @@ export function Kpis({ model }: { model: FlowModel }) {
       value: tokens(t.tokens.total),
       hint: `${tokens(t.tokens.input)} entrada · ${tokens(t.tokens.output)} salida`,
     },
-    { label: "Fallos", value: String(t.errors), tone: t.errors ? "bad" : "good" },
+    {
+      label: "Fallos",
+      value: String(t.errors),
+      tone: t.errors ? "bad" : "good",
+      hint: model.budgetExceeded ? "presupuesto agotado" : undefined,
+    },
   ];
   return (
     <section className="kpis">

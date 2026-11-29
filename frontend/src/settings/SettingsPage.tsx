@@ -6,6 +6,7 @@ import { FormRow, KeyValueInput, ListActions, move, Section, Segmented, TextEdit
 const NAV = [
   { id: "model", label: "Modelo" },
   { id: "team", label: "Equipo" },
+  { id: "saving", label: "Ahorro" },
   { id: "prompt", label: "Prompt" },
   { id: "rules", label: "Reglas" },
   { id: "terminal", label: "Terminal" },
@@ -124,6 +125,7 @@ export function SettingsPage() {
       <div className="settings-body">
         <ModelSection draft={draft} update={update} loaded={loaded} onKeySaved={() => setLoaded({ ...loaded, api_key_set: true })} />
         <TeamSection draft={draft} update={update} loaded={loaded} />
+        <SavingSection draft={draft} update={update} />
         <PromptSection draft={draft} update={update} loaded={loaded} />
         <RulesSection draft={draft} update={update} />
         <TerminalSection draft={draft} update={update} />
@@ -259,8 +261,12 @@ function ModelSection({ draft, update, loaded, onKeySaved }: SectionProps & { lo
 
 /* ------------------------------------------------------------------ prompt */
 function PromptSection({ draft, update, loaded }: SectionProps & { loaded: ConfigResponse }) {
-  const team = draft.team.mode === "team";
-  const defaults = team ? loaded.defaults.team_instructions : loaded.defaults.instructions;
+  const [which, setWhich] = useState<"team" | "single">(draft.team.mode === "single" ? "single" : "team");
+  const team = which === "team";
+  const compact = draft.optimization.prompt_style === "compact";
+  const defaults = team
+    ? compact ? loaded.defaults.team_instructions_compact : loaded.defaults.team_instructions
+    : loaded.defaults.instructions;
   const current = team ? draft.team.instructions : draft.orchestrator.instructions;
   const set = (value: string | null) =>
     update((c) => {
@@ -269,14 +275,15 @@ function PromptSection({ draft, update, loaded }: SectionProps & { loaded: Confi
     });
   const custom = current !== null;
   const value = current ?? defaults;
+  const source = team ? (compact ? "prompts/compact.py" : "prompts/prompt_orchester.py") : "prompts/prompt_agent.py";
   return (
     <Section
       id="prompt"
-      title={team ? "Prompt del orquestador (modo equipo)" : "Prompt del agente (modo agente único)"}
+      title="Prompt principal"
       description={
         team
-          ? "Coordina y delega. Se le añade automáticamente un apéndice con los especialistas activos, la carpeta del proyecto y las reglas."
-          : "Instrucciones del agente que lo hace todo. Las reglas activas se añaden al final automáticamente."
+          ? "Orquestador del equipo: coordina y delega. Se le añade un apéndice con los especialistas activos, la carpeta del proyecto y las reglas."
+          : "Agente único: hace todo él. Se le añaden la carpeta del proyecto y las reglas activas."
       }
       actions={
         custom ? (
@@ -286,13 +293,97 @@ function PromptSection({ draft, update, loaded }: SectionProps & { loaded: Confi
         )
       }
     >
+      <Segmented
+        value={which}
+        options={[
+          { value: "team", label: "Orquestador del equipo" },
+          { value: "single", label: "Agente único" },
+        ]}
+        onChange={setWhich}
+      />
       {!custom && (
         <p className="muted small">
-          Usando el prompt por defecto del código (<code>{team ? "prompts/prompt_orchester.py" : "prompts/prompt_agent.py"}</code>). Pulsa «Personalizar» para editarlo.
+          Usando el prompt por defecto (<code>{source}</code>{team ? `, estilo ${compact ? "compacto" : "completo"}` : ""}). Pulsa «Personalizar» para editarlo.
         </p>
       )}
       <TextEditor value={value} readOnly={!custom} minRows={18} onChange={(v) => set(v)} />
-      <p className="muted small">{value.length.toLocaleString("es")} caracteres · ~{Math.round(value.length / 4).toLocaleString("es")} tokens</p>
+      <p className="muted small">{value.length.toLocaleString("es")} caracteres · ~{Math.round(value.length / 4).toLocaleString("es")} tokens que se reenvían en cada llamada al modelo</p>
+    </Section>
+  );
+}
+
+/* ------------------------------------------------------------------- ahorro */
+const BUDGETS = [0, 200_000, 500_000, 1_000_000, 2_000_000];
+
+function SavingSection({ draft, update }: SectionProps) {
+  const o = draft.optimization;
+  return (
+    <Section
+      id="saving"
+      title="Ahorro de tokens"
+      description="Cada llamada al modelo reenvía el prompt, los esquemas de las tools y el historial del agente: lo que se recorta aquí se ahorra en cada turno."
+    >
+      <div className="saving-grid">
+        <div className="saving-card">
+          <h4>Estilo de prompts del equipo</h4>
+          <Segmented
+            value={o.prompt_style}
+            options={[{ value: "compact", label: "Compactos" }, { value: "full", label: "Completos" }]}
+            onChange={(v) => update((c) => { c.optimization.prompt_style = v; })}
+          />
+          <p className="muted small">
+            Compactos: mismos roles y reglas en ~1/4 del tamaño (orquestador ~1,1k tokens en vez de ~4,9k; Spec Writer ~0,6k en vez de ~5,9k).
+            Completos: tus prompts originales de <code>prompts/</code>. Los prompts personalizados no cambian.
+          </p>
+        </div>
+        <div className="saving-card">
+          <h4>Gestión del contexto</h4>
+          <Segmented
+            value={o.context_strategy}
+            options={[{ value: "saver", label: "Ahorro" }, { value: "standard", label: "Estándar" }]}
+            onChange={(v) => update((c) => { c.optimization.context_strategy = v; })}
+          />
+          <p className="muted small">
+            Ahorro: recorta los resultados de tools grandes a una vista previa y aparta los de hace más de 5 mensajes (el agente
+            los recupera con <code>retrieve_context</code> si los necesita); resume lo antiguo al 70 % de la ventana.
+            Estándar: solo resume al 85 %, que con ventanas de 128k casi nunca ocurre.
+          </p>
+        </div>
+        <div className="saving-card">
+          <h4>Lista de tareas (todo_write)</h4>
+          <Segmented
+            value={o.todos}
+            options={[{ value: "auto", label: "Auto" }, { value: "always", label: "Siempre" }, { value: "never", label: "Nunca" }]}
+            onChange={(v) => update((c) => { c.optimization.todos = v; })}
+          />
+          <p className="muted small">
+            Cada actualización de la lista es una llamada al modelo más. Auto: la usan el orquestador del equipo y el agente
+            único en tareas de varios pasos; en tareas pequeñas y en los especialistas (que ya reciben una tarea acotada) no.
+          </p>
+        </div>
+        <div className="saving-card">
+          <h4>Presupuesto por petición</h4>
+          <div className="presets">
+            {BUDGETS.map((b) => (
+              <button key={b} className={`chip ${o.token_budget === b ? "active" : ""}`} onClick={() => update((c) => { c.optimization.token_budget = b; })}>
+                {b === 0 ? "Sin límite" : b >= 1_000_000 ? `${b / 1_000_000} M` : `${b / 1000}k`}
+              </button>
+            ))}
+          </div>
+          <input
+            className="input mono"
+            type="number"
+            min={0}
+            step={10000}
+            value={o.token_budget}
+            onChange={(e) => update((c) => { c.optimization.token_budget = Math.max(0, Number(e.target.value)); })}
+          />
+          <p className="muted small">
+            Tokens de entrada + salida sumando todos los agentes de una petición. Al llegar al límite se detiene la petición y el
+            panel lo marca. Cada llamada ya parte de ~4–8k tokens, así que pon cientos de miles.
+          </p>
+        </div>
+      </div>
     </Section>
   );
 }
@@ -300,7 +391,9 @@ function PromptSection({ draft, update, loaded }: SectionProps & { loaded: Confi
 /* ------------------------------------------------------------------ equipo */
 function TeamSection({ draft, update, loaded }: SectionProps & { loaded: ConfigResponse }) {
   const [openPrompt, setOpenPrompt] = useState<SpecialistId | null>(null);
-  const team = draft.team.mode === "team";
+  const specialistDefault = (id: SpecialistId) =>
+    draft.optimization.prompt_style === "compact" ? loaded.defaults.specialists_compact[id] : loaded.defaults.specialists[id];
+  const team = draft.team.mode !== "single";
   const enabledCount = Object.values(draft.team.specialists).filter((s) => s.enabled).length;
 
   return (
@@ -313,18 +406,22 @@ function TeamSection({ draft, update, loaded }: SectionProps & { loaded: ConfigR
         <Segmented
           value={draft.team.mode}
           options={[
-            { value: "team", label: "Equipo de especialistas" },
-            { value: "single", label: "Agente único" },
+            { value: "auto", label: "Auto" },
+            { value: "team", label: "Siempre equipo" },
+            { value: "single", label: "Siempre agente único" },
           ]}
           onChange={(v) => update((c) => { c.team.mode = v; })}
         />
       </FormRow>
       <p className="muted small">
-        {team
-          ? "Más control y separación de roles, pero más llamadas al modelo (cada especialista empieza con su propio contexto)."
-          : "Un solo agente con todas las tools: más rápido y barato. Los especialistas no se usan."}
+        {draft.team.mode === "auto"
+          ? "Al empezar cada conversación se decide si la tarea lo amerita: productos nuevos con varias piezas → equipo; cambios, arreglos y cosas pequeñas → agente único. La decisión se mantiene en toda la conversación y se ve en el flujo."
+          : team
+            ? "Más control y separación de roles, pero más llamadas al modelo (cada especialista empieza con su propio contexto)."
+            : "Un solo agente con todas las tools: más rápido y barato. Los especialistas no se usan."}
         {team && enabledCount === 0 && <b className="err-text"> Sin especialistas activos se usará el agente único.</b>}
       </p>
+      {draft.team.mode === "auto" && <RoutingPanel draft={draft} update={update} />}
 
       <div className={`team-grid ${team ? "" : "off"}`}>
         {loaded.catalog.specialists.map(({ id, label, description }) => {
@@ -382,11 +479,11 @@ function TeamSection({ draft, update, loaded }: SectionProps & { loaded: ConfigR
                       {custom ? (
                         <button className="btn" onClick={() => update((c) => { c.team.specialists[id].instructions = null; })}>Restaurar por defecto</button>
                       ) : (
-                        <button className="btn primary" onClick={() => update((c) => { c.team.specialists[id].instructions = loaded.defaults.specialists[id]; })}>Personalizar</button>
+                        <button className="btn primary" onClick={() => update((c) => { c.team.specialists[id].instructions = specialistDefault(id); })}>Personalizar</button>
                       )}
                     </div>
                     <TextEditor
-                      value={spec.instructions ?? loaded.defaults.specialists[id]}
+                      value={spec.instructions ?? specialistDefault(id)}
                       readOnly={!custom}
                       minRows={14}
                       onChange={(v) => update((c) => { c.team.specialists[id].instructions = v; })}
@@ -399,6 +496,50 @@ function TeamSection({ draft, update, loaded }: SectionProps & { loaded: ConfigR
         })}
       </div>
     </Section>
+  );
+}
+
+function RoutingPanel({ draft, update }: SectionProps) {
+  const r = draft.team.routing;
+  const [task, setTask] = useState("Créame una tienda online con React, API en FastAPI, PostgreSQL y login con JWT");
+  const [result, setResult] = useState<{ score: number; signals: string[]; decision: string } | null>(null);
+
+  useEffect(() => {
+    if (!task.trim()) { setResult(null); return; }
+    const timer = setTimeout(() => api.testRoute(task, draft).then(setResult).catch(() => setResult(null)), 250);
+    return () => clearTimeout(timer);
+  }, [task, draft]);
+
+  const label: Record<string, string> = {
+    team: "equipo de especialistas",
+    single: "agente único",
+    doubtful: r.llm_for_doubtful ? "dudoso → decide el modelo" : "dudoso → agente único",
+  };
+
+  return (
+    <div className="routing-panel">
+      <div className="routing-controls">
+        <FormRow label="Equipo desde" hint="puntuación ≥">
+          <input className="input mono small-input" type="number" value={r.team_threshold} onChange={(e) => update((c) => { c.team.routing.team_threshold = Number(e.target.value); })} />
+        </FormRow>
+        <FormRow label="Agente único hasta" hint="puntuación ≤">
+          <input className="input mono small-input" type="number" value={r.single_threshold} onChange={(e) => update((c) => { c.team.routing.single_threshold = Number(e.target.value); })} />
+        </FormRow>
+        <Toggle
+          checked={r.llm_for_doubtful}
+          label="En casos dudosos, que decida el modelo (1 llamada mínima)"
+          onChange={(v) => update((c) => { c.team.routing.llm_for_doubtful = v; })}
+        />
+      </div>
+      <div className="probe route-probe">
+        <span className="probe-prompt">?</span>
+        <input className="input" value={task} onChange={(e) => setTask(e.target.value)} placeholder="Prueba una tarea…" />
+        {result && <span className={`probe-result r-${result.decision}`}>{result.score} → {label[result.decision]}</span>}
+      </div>
+      {result && result.signals.length > 0 && (
+        <div className="tool-chips">{result.signals.map((sig) => <span key={sig} className="tool-chip">{sig}</span>)}</div>
+      )}
+    </div>
   );
 }
 

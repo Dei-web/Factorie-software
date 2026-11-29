@@ -54,8 +54,19 @@ export interface Todo {
   status: "pending" | "in_progress" | "completed";
 }
 
+export interface RoutingInfo {
+  mode: "single" | "team";
+  configured: string;
+  reason: string;
+  score?: number;
+  signals?: string[];
+  usedLlm?: boolean;
+}
+
 export interface FlowModel {
   events: FlowEvent[];
+  routing: RoutingInfo | null;
+  budgetExceeded: { spent: number; budget: number } | null;
   agents: AgentNode[];
   spans: Span[];
   delegations: Delegation[];
@@ -79,7 +90,7 @@ export interface FlowModel {
 }
 
 /** El primer mensaje lleva cabeceras (EXECUTION_ID, WORKDIR); interesa solo la tarea. */
-function taskText(prompt: string): string {
+export function taskText(prompt: string): string {
   const index = prompt.indexOf("TAREA:");
   return index >= 0 ? prompt.slice(index + 6).trim() : prompt;
 }
@@ -87,7 +98,13 @@ function taskText(prompt: string): string {
 export function splitRuns(events: FlowEvent[]): Run[] {
   const runs: Run[] = [];
   let current: Run | null = null;
+  // La decisión de modo se registra justo antes de la primera petición: va con ella.
+  let carried: FlowEvent[] = [];
   for (const event of events) {
+    if (!current && event.kind === "routing") {
+      carried.push(event);
+      continue;
+    }
     const isRootStart = event.kind === "run_start" && !event.parent_agent_id;
     if (isRootStart || !current) {
       current = {
@@ -97,8 +114,9 @@ export function splitRuns(events: FlowEvent[]): Run[] {
         prompt: event.kind === "run_start" ? taskText(String(event.data.prompt ?? "")) : "",
         title: event.kind === "run_start" ? event.title : "Eventos",
         status: "running",
-        events: [],
+        events: carried,
       };
+      carried = [];
       runs.push(current);
     }
     current.events.push(event);
@@ -106,6 +124,9 @@ export function splitRuns(events: FlowEvent[]): Run[] {
       current.endTs = event.ts;
       current.status = event.kind === "handoff" ? "waiting" : event.status;
     }
+  }
+  if (carried.length && !runs.length) {
+    runs.push({ index: 0, startTs: carried[0].ts, endTs: null, prompt: "", title: "Eventos", status: "info", events: carried });
   }
   return runs;
 }
@@ -122,6 +143,8 @@ export function buildModel(events: FlowEvent[], now = Date.now() / 1000): FlowMo
   let pendingQuestion: string | null = null;
   let running = false;
   let requests = 0;
+  let routing: RoutingInfo | null = null;
+  let budgetExceeded: { spent: number; budget: number } | null = null;
 
   const agentFor = (event: FlowEvent): AgentNode => {
     let agent = agents.get(event.agent_id);
@@ -157,6 +180,19 @@ export function buildModel(events: FlowEvent[], now = Date.now() / 1000): FlowMo
     }
 
     switch (event.kind) {
+      case "routing":
+        routing = {
+          mode: data.mode,
+          configured: data.configured,
+          reason: String(data.reason ?? ""),
+          score: data.score,
+          signals: data.signals,
+          usedLlm: data.used_llm,
+        };
+        break;
+      case "budget":
+        budgetExceeded = { spent: Number(data.spent ?? 0), budget: Number(data.budget ?? 0) };
+        break;
       case "run_start":
         requests += 1;
         running = true;
@@ -324,6 +360,8 @@ export function buildModel(events: FlowEvent[], now = Date.now() / 1000): FlowMo
 
   return {
     events,
+    routing,
+    budgetExceeded,
     agents: list,
     spans,
     delegations: [...delegations.values()],

@@ -37,17 +37,19 @@ class SubmitTask:
 
         if conversation is None:
             version = config_version()
-            agent, workdir, execution, is_new, tracer = create_application(
+            app = create_application(
                 conversation_key=conversation_key,
                 description=description,
                 project_name=self.pinned_projects.pop(conversation_key, None),
             )
             conversation = {
-                "agent": agent,
-                "workdir": workdir,
-                "execution": execution,
-                "is_new": is_new,
-                "tracer": tracer,
+                "agent": app.agent,
+                "workdir": app.workdir,
+                "execution": app.execution,
+                "is_new": app.is_new,
+                "tracer": app.tracer,
+                "budget": app.budget,
+                "mode": app.mode,
                 "config_version": version,
             }
             self.conversations[conversation_key] = conversation
@@ -71,6 +73,9 @@ class SubmitTask:
             prompt = description
         conversation["is_new"] = False
 
+        # El presupuesto de tokens es por petición: una respuesta a un interrupt (resume) sigue
+        # contando contra la misma petición.
+        conversation["budget"].reset()
         result = self._run(conversation, prompt)
         return self._process_result(result, conversation_key)
 

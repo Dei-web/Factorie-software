@@ -10,7 +10,9 @@ export type EventKind =
   | "thought"
   | "tool_start"
   | "tool_end"
-  | "exception";
+  | "exception"
+  | "routing"
+  | "budget";
 
 export interface FlowEvent {
   id: number;
@@ -175,7 +177,18 @@ export interface SpecialistConfig {
 
 export interface FactorieConfig {
   model: ModelConfig;
-  team: { mode: "single" | "team"; instructions: string | null; specialists: Record<SpecialistId, SpecialistConfig> };
+  team: {
+    mode: "single" | "team" | "auto";
+    routing: { team_threshold: number; single_threshold: number; llm_for_doubtful: boolean };
+    instructions: string | null;
+    specialists: Record<SpecialistId, SpecialistConfig>;
+  };
+  optimization: {
+    prompt_style: "compact" | "full";
+    context_strategy: "saver" | "standard";
+    token_budget: number;
+    todos: "auto" | "always" | "never";
+  };
   orchestrator: { instructions: string | null; tools: BuiltinTools };
   rules: { text: string; enabled: boolean }[];
   terminal: { default_action: ShellAction; rules: { pattern: string; action: ShellAction; note: string }[] };
@@ -186,7 +199,13 @@ export interface FactorieConfig {
 
 export interface ConfigResponse {
   config: FactorieConfig;
-  defaults: { instructions: string; team_instructions: string; specialists: Record<SpecialistId, string> };
+  defaults: {
+    instructions: string;
+    team_instructions: string;
+    specialists: Record<SpecialistId, string>;
+    team_instructions_compact: string;
+    specialists_compact: Record<SpecialistId, string>;
+  };
   catalog: {
     specialist_tools: { id: string; label: string }[];
     specialists: { id: SpecialistId; label: string; description: string }[];

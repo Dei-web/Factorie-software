@@ -12,6 +12,8 @@ Tipos de evento (``kind``):
   thought                  texto que escribe un agente entre llamadas a tools
   tool_start / tool_end    una tool (entrada, salida, duración, error)
   exception                excepción no controlada que rompió la petición
+  routing                  modo elegido para la conversación (agente único / equipo) y por qué
+  budget                   se agotó el presupuesto de tokens de la petición
 """
 
 import threading
@@ -410,6 +412,27 @@ class FlowTracer(HookProvider):
         )
 
     # ------------------------------------------------------------- desde el servicio
+    def record_routing(self, mode: str, configured: str, reason: str, data: dict | None = None) -> None:
+        label = "equipo de especialistas" if mode == "team" else "agente único"
+        how = "automático" if configured == "auto" else "fijado en la configuración"
+        info = _AgentInfo(ROOT_AGENT_ID, "Orquestador", None, None)
+        self._emit(
+            info,
+            "routing",
+            title=f"Modo: {label} ({how})",
+            data={"mode": mode, "configured": configured, "reason": reason, **(data or {})},
+        )
+
+    def record_budget(self, spent: int, budget: int) -> None:
+        info = _AgentInfo(ROOT_AGENT_ID, "Orquestador", None, None)
+        self._emit(
+            info,
+            "budget",
+            status="error",
+            title="Presupuesto de tokens agotado",
+            data={"spent": spent, "budget": budget},
+        )
+
     def record_failure(self, error: BaseException) -> None:
         """Error que rompió la petición completa (excepción no controlada)."""
         info = _AgentInfo(ROOT_AGENT_ID, "Orquestador", None, None)

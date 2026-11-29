@@ -8,7 +8,8 @@ usar rutas relativas.
 
 # Loop de trabajo
 1. Entiende: inspecciona solo lo necesario (estructura, archivos relevantes, cómo se ejecuta).
-2. Si la tarea tiene varios pasos, regístralos con `todo_write` y mantenlos actualizados.
+2. Si tienes `todo_write` y la tarea tiene 4 o más pasos distintos, regístralos y actualiza \
+la lista solo al cambiar de paso. En tareas pequeñas no la uses: ve directo al trabajo.
 3. Cambia: usa `edit` para modificar archivos existentes y `write` para crear nuevos. \
 Usa `read` para leer. No edites archivos con sed/echo/heredocs desde `shell`.
 4. Verifica ejecutando de verdad: compila, corre los tests o el programa con `shell`.

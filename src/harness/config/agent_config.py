@@ -40,7 +40,9 @@ class BuiltinTools(BaseModel):
     read: bool = True
     write: bool = True
     edit: bool = True
-    subagent: bool = True
+    # Apagado por defecto: para delegar está el modo equipo, y su esquema (~420 tokens) se
+    # reenviaría en cada llamada del agente único sin usarse casi nunca.
+    subagent: bool = False
     web_fetch: bool = False
     handoff_to_user: bool = True
     screenshot: bool = True
@@ -177,10 +179,23 @@ def _default_specialists() -> dict[str, SpecialistConfig]:
     }
 
 
-class TeamConfig(BaseModel):
-    """Modo de trabajo: un agente que lo hace todo, o un orquestador que delega en especialistas."""
+class RoutingConfig(BaseModel):
+    """Modo «auto»: decide por tarea si merece el equipo (ver harness/routing.py)."""
 
-    mode: Literal["single", "team"] = "team"
+    # Puntuación desde la que se usa el equipo; hasta `single_threshold`, agente único.
+    team_threshold: int = 5
+    single_threshold: int = 2
+    # En los casos dudosos (entre ambos umbrales), una llamada mínima al modelo decide.
+    # Si está apagado, los dudosos van a agente único (lo más barato).
+    llm_for_doubtful: bool = True
+
+
+class TeamConfig(BaseModel):
+    """Modo de trabajo: un agente que lo hace todo, un orquestador que delega en especialistas,
+    o «auto»: se decide al empezar cada conversación según lo que pide la tarea."""
+
+    mode: Literal["single", "team", "auto"] = "auto"
+    routing: RoutingConfig = Field(default_factory=RoutingConfig)
     # Prompt del orquestador en modo equipo (None = prompts/prompt_orchester.py + apéndice).
     instructions: str | None = None
     specialists: dict[str, SpecialistConfig] = Field(default_factory=_default_specialists)
@@ -195,8 +210,28 @@ class TeamConfig(BaseModel):
         return {key: value.get(key, defaults[key]) for key in SPECIALIST_IDS}
 
 
+class OptimizationConfig(BaseModel):
+    """Técnicas de ahorro de tokens."""
+
+    # "compact": prompts cortos en español para el equipo · "full": los prompts originales largos.
+    prompt_style: Literal["compact", "full"] = "compact"
+    # "saver": recorta resultados grandes de tools y aparta los antiguos (recuperables con
+    # retrieve_context) · "standard": el comportamiento por defecto de Strands.
+    context_strategy: Literal["saver", "standard"] = "saver"
+    # Tokens (entrada + salida) por petición del usuario, sumando todos los agentes. 0 = sin límite.
+    token_budget: int = 0
+    # Lista de tareas (`todo_write`). "auto": solo donde compensa —orquestador del equipo y
+    # agente único con tareas de varios pasos—; los especialistas ya reciben una tarea acotada.
+    todos: Literal["auto", "always", "never"] = "auto"
+
+
+# En modo "auto", el agente único usa `todo_write` desde esta puntuación de la tarea (routing.py).
+TODOS_MIN_SCORE = 3
+
+
 class FactorieConfig(BaseModel):
     model: ModelConfig = Field(default_factory=ModelConfig)
+    optimization: OptimizationConfig = Field(default_factory=OptimizationConfig)
     team: TeamConfig = Field(default_factory=TeamConfig)
     orchestrator: AgentSettings = Field(default_factory=AgentSettings)
     rules: list[Rule] = Field(default_factory=list)
