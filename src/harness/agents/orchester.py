@@ -18,7 +18,14 @@ from pathlib import Path
 
 from strands.vended_tools.handoff_to_user import handoff_to_user
 from strands_harness import create_harness
-from strands_harness.tools.subagent import AgentSpec, Choice, Fixed, Inherit, Preset, make_subagent
+from strands_harness.tools.subagent import (
+    AgentSpec,
+    Choice,
+    Fixed,
+    Inherit,
+    Preset,
+    make_subagent,
+)
 
 from harness.config.agent_config import FactorieConfig, load_config
 from harness.config.models import build_model
@@ -42,9 +49,14 @@ def _active_rules(config: FactorieConfig) -> list[str]:
     return [r.text.strip() for r in config.rules if r.enabled and r.text.strip()]
 
 
-def build_instructions(config: FactorieConfig) -> str:
-    """Prompt del modo agente único (el del panel o el por defecto) más las reglas activas."""
+def build_instructions(config: FactorieConfig, workdir: Path | None = None) -> str:
+    """Prompt del modo agente único (el del panel o el por defecto), la carpeta del proyecto
+    y las reglas activas."""
     instructions = config.orchestrator.instructions or AGENT_INSTRUCTIONS
+    if workdir is not None:
+        # El WORKDIR también va en el primer mensaje, pero ese puede perderse al compactar el
+        # contexto; en el prompt de sistema está siempre.
+        instructions += f"\n\n# Proyecto\nWORKDIR: `{workdir}`"
     rules = _active_rules(config)
     if rules:
         instructions += "\n\n# Reglas del usuario (obligatorias)\n" + "\n".join(f"- {r}" for r in rules)
@@ -90,7 +102,7 @@ def _create_single(config, session_manager, workdir, storage, hooks, command_too
     return create_harness(
         name="factorie_agent",
         model=build_model(config.model),
-        instructions=build_instructions(config),
+        instructions=build_instructions(config, workdir),
         builtin_tools=builtin_tools,
         tools=tools,
         session=session_manager,

@@ -39,7 +39,7 @@ SPECIALIST_DESCRIPTIONS = {
 
 TOOL_HELP = {
     "shell": "`shell`: ejecutar comandos en la carpeta del proyecto (sujeto a la política de terminal)",
-    "read": "`read`: leer archivos y listar directorios",
+    "read": "`read`: leer archivos; sobre una carpeta devuelve su árbol de archivos",
     "write": "`write`: crear o sobrescribir archivos",
     "edit": "`edit`: reemplazar texto exacto en un archivo",
     "web_fetch": "`web_fetch`: leer páginas web",
@@ -77,7 +77,9 @@ Especialistas disponibles ahora mismo (solo estos; si falta uno, no lo inventes)
 - Todos trabajan sobre la misma carpeta del proyecto: los artefactos se pasan por archivos.
   La especificación vive en `spec/`; pide a cada agente que deje sus entregables en disco.
 - Tú NO tienes `shell`, `write` ni `edit`: no puedes escribir código ni ejecutar comandos. Usa
-  `read` (con rutas absolutas dentro del WORKDIR) para revisar los entregables y validar cada handoff.
+  `read` (con rutas absolutas dentro del WORKDIR) para revisar los entregables y validar cada handoff;
+  `read` sobre una carpeta (p. ej. el WORKDIR) te devuelve su árbol de archivos. Si el proyecto
+  está vacío, no insistas: es nuevo y hay que empezar delegando.
 - Lleva el estado del trabajo con `todo_write` (tareas, agente asignado, estado).
 - Lanza varios especialistas en paralelo solo si no tocan los mismos archivos.
 - Si un especialista te devuelve preguntas para el usuario, házselas con `handoff_to_user`.

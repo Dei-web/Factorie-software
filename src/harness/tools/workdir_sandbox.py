@@ -28,6 +28,47 @@ def clean_env() -> dict[str, str]:
     return env
 
 
+_SKIP_DIRS = {".git", ".venv", "venv", "node_modules", "__pycache__", ".pytest_cache", ".mypy_cache", "dist", "build", ".next", "target"}
+
+
+def list_directory(root: Path, max_depth: int = 3, max_entries: int = 300) -> str:
+    """Árbol de una carpeta (sin dependencias ni cachés), para `read` sobre directorios."""
+    lines = [f"[Directorio {root}]"]
+    count = 0
+
+    def walk(folder: Path, depth: int, prefix: str) -> None:
+        nonlocal count
+        try:
+            entries = sorted(folder.iterdir(), key=lambda e: (not e.is_dir(), e.name.lower()))
+        except OSError as error:
+            lines.append(f"{prefix}[no se puede leer: {error}]")
+            return
+        for entry in entries:
+            if count >= max_entries:
+                return
+            count += 1
+            if entry.is_dir():
+                if entry.name in _SKIP_DIRS:
+                    lines.append(f"{prefix}{entry.name}/  (omitido)")
+                    continue
+                lines.append(f"{prefix}{entry.name}/")
+                if depth < max_depth:
+                    walk(entry, depth + 1, prefix + "  ")
+            else:
+                try:
+                    size = entry.stat().st_size
+                except OSError:
+                    size = 0
+                lines.append(f"{prefix}{entry.name}  ({size} B)")
+
+    walk(root, 1, "")
+    if count == 0:
+        lines.append("(vacío: el proyecto aún no tiene archivos)")
+    elif count >= max_entries:
+        lines.append(f"[… listado recortado a {max_entries} entradas]")
+    return "\n".join(lines)
+
+
 class WorkdirSandbox(NotASandboxLocalEnvironment):
     """Sandbox local (sin aislamiento) cuyo directorio de trabajo es el proyecto generado.
 
@@ -46,6 +87,14 @@ class WorkdirSandbox(NotASandboxLocalEnvironment):
 
     def _resolve_path(self, path: str) -> Path:  # type: ignore[override]
         return Path(path if os.path.isabs(path) else os.path.join(self.workdir, path))
+
+    async def read_text(self, path: str, encoding: str = "utf-8", **kwargs: Any) -> str:  # type: ignore[override]
+        # `read` sobre una carpeta devuelve su listado en vez de IsADirectoryError. El
+        # orquestador del modo equipo no tiene `shell`: es su única forma de explorar el proyecto.
+        target = self._resolve_path(path)
+        if target.is_dir():
+            return list_directory(target)
+        return await super().read_text(path, encoding=encoding, **kwargs)
 
     async def execute_streaming(self, command, *, timeout=None, cwd=None, env=None, **kwargs):
         # El sandbox base ejecuta `cd <cwd> && <command>`. Si el comando tiene varias líneas o
