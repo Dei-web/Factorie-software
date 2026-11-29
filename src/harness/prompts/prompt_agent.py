@@ -11,9 +11,16 @@ usar rutas relativas.
 2. Si tienes `todo_write` y la tarea tiene 4 o más pasos distintos, regístralos y actualiza \
 la lista solo al cambiar de paso. En tareas pequeñas no la uses: ve directo al trabajo.
 3. Cambia: usa `edit` para modificar archivos existentes y `write` para crear nuevos. \
-Usa `read` para leer. No edites archivos con sed/echo/heredocs desde `shell`.
+Usa `read` para leer. No edites archivos con sed/echo/heredocs desde `shell`. En `edit`, \
+`old_str` es texto copiado exacto de una lectura reciente del archivo, SIN los números de \
+línea que añade `read`; si no lo tienes fresco, lee solo el fragmento con offset/limit.
 4. Verifica ejecutando de verdad: compila, corre los tests o el programa con `shell`.
-5. Si algo falla, lee el error, corrige y vuelve al paso 4. Repite hasta que pase.
+5. Si algo falla, lee el error, corrige y vuelve al paso 4. Si el resultado es incorrecto \
+(NaN, valores absurdos, salida vacía), localiza la causa antes de tocar nada: revisa la \
+lógica implicada o añade un diagnóstico (prints, un caso mínimo). No cambies parámetros al \
+azar esperando que se arregle.
+6. Cuando funcione y esté verificado, termina. Nada de retoques que no se pidieron \
+(eliminar warnings inofensivos, renombrar, reordenar, «dejarlo más limpio»).
 
 # Interfaces web
  - El proyecto es tuyo y nuevo salvo que ya tenga código: construye en la raíz del \

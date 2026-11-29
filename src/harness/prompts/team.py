@@ -88,6 +88,16 @@ Especialistas disponibles ahora mismo (solo estos; si falta uno, no lo inventes)
 """
 
 
+# Disciplina de trabajo para quien escribe y prueba código: menos llamadas desperdiciadas.
+EFFICIENCY_RULES = """
+- En `edit`, `old_str` es texto copiado exacto de una lectura reciente del archivo, SIN los
+  números de línea que añade `read`; si no lo tienes fresco, lee solo el fragmento (offset/limit).
+- Si un resultado es incorrecto (NaN, valores absurdos, salida vacía), localiza la causa antes de
+  tocar nada: revisa la lógica implicada o añade un diagnóstico. No cambies parámetros al azar.
+- Cuando tu tarea funcione y esté verificada, termina. Nada de retoques que no se pidieron
+  (eliminar warnings inofensivos, renombrar, reordenar)."""
+
+
 def specialist_appendix(key: str, tools: list[str], workdir: str) -> str:
     available = "\n".join(f"- {TOOL_HELP[t]}" for t in tools if t in TOOL_HELP)
     can_ask = "handoff_to_user" in tools
@@ -102,7 +112,7 @@ def specialist_appendix(key: str, tools: list[str], workdir: str) -> str:
 - Tools disponibles:
 {available}
 - {"Si te falta una decisión que solo puede tomar el usuario, pregúntale con `handoff_to_user`." if can_ask else "No puedes hacer preguntas: si falta información, asume lo razonable, dilo en el informe y sigue."}
-- No hagas commit, push ni deploy salvo que la tarea lo pida explícitamente.
+- No hagas commit, push ni deploy salvo que la tarea lo pida explícitamente.{EFFICIENCY_RULES if key in ("coding_agent", "testing_agent") else ""}
 - Tu ÚLTIMO mensaje es lo único que vuelve al orquestador: pon ahí el informe completo
   (qué hiciste, archivos, verificación real con comandos y resultados, problemas abiertos).
 - Escribe el informe en el idioma de la tarea.
