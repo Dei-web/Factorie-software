@@ -3,6 +3,7 @@ import { api } from "../api";
 import { CodeView } from "../code/CodeView";
 import { DiffView } from "../code/DiffView";
 import { decodeShell } from "../code/signs";
+import { Markdown } from "./Markdown";
 import { bytes, clock, duration, short, STATUS_LABEL, tokens } from "../format";
 import type { FlowModel } from "../model";
 import type { ExecutionSummary, FlowEvent, ProjectFile, Selection, Span } from "../types";
@@ -23,7 +24,7 @@ interface Props {
 export function Inspector({ tab, onTab, model, execution, selection, onSelect, spansByRef, onOpenFile }: Props) {
   const tabs: { id: Tab; label: string; badge?: number }[] = [
     { id: "detail", label: "Detalle" },
-    { id: "errors", label: "Fallos", badge: model.errors.length },
+    { id: "errors", label: "Incidencias", badge: model.errors.filter((e) => e.kind !== "run_end").length },
     { id: "todos", label: "Tareas", badge: model.todos?.filter((t) => t.status !== "completed").length },
     { id: "files", label: "Archivos" },
   ];
@@ -34,7 +35,11 @@ export function Inspector({ tab, onTab, model, execution, selection, onSelect, s
         {tabs.map((t) => (
           <button key={t.id} className={`tab ${tab === t.id ? "active" : ""}`} onClick={() => onTab(t.id)}>
             {t.label}
-            {!!t.badge && <span className={`badge ${t.id === "errors" ? "err" : ""}`}>{t.badge}</span>}
+            {!!t.badge && (
+              <span className={`badge ${t.id === "errors" ? (model.errors.some((e) => e.kind !== "run_end" && !model.recovered.has(e.id)) ? "err" : "warn") : ""}`}>
+                {t.badge}
+              </span>
+            )}
           </button>
         ))}
       </nav>
@@ -86,19 +91,38 @@ function Detail({
 }) {
   if (!selection) {
     const lastEnd = [...model.events].reverse().find((e) => e.kind === "run_end" && !e.parent_agent_id);
+    const response = String(lastEnd?.data.response || lastEnd?.data.error || "");
+    const id = execution?.execution_id ?? "";
+    const folder = execution?.workdir ?? "";
     return (
       <div className="detail">
-        <h4>Resumen de la ejecución</h4>
         {execution && (
-          <>
-            <Field label="Proyecto">{execution.project_name}</Field>
-            <Field label="Carpeta"><code>{execution.workdir}</code></Field>
-            <Field label="Execution ID"><code>{execution.execution_id}</code></Field>
-          </>
+          <div className="meta-grid">
+            <span>Carpeta</span>
+            <span className="mono ellipsis" title={folder}>
+              {folder.includes("/generated_projects/") ? `…/generated_projects/${folder.split("/generated_projects/")[1]}` : folder}
+            </span>
+            <span>Execution</span>
+            <span className="mono id-line">
+              {id.length > 16 ? `${id.slice(0, 8)}…${id.slice(-6)}` : id}
+              <button className="mini-btn" onClick={() => navigator.clipboard?.writeText(id)}>copiar</button>
+            </span>
+          </div>
         )}
         {model.pendingQuestion && <Block label="Pendiente del usuario" text={model.pendingQuestion} />}
-        {lastEnd && <Block label="Última respuesta" text={lastEnd.data.response || lastEnd.data.error} tone={lastEnd.status === "error" ? "err" : undefined} />}
-        <p className="muted small">Haz clic en un agente, una barra de la línea de tiempo o un evento para ver su detalle.</p>
+        {response ? (
+          <div className={`answer ${lastEnd?.status === "error" ? "err" : ""}`}>
+            <div className="answer-head">
+              <span>{lastEnd?.status === "error" ? "ÚLTIMO ERROR" : "ÚLTIMA RESPUESTA"}</span>
+              <button className="link" onClick={() => navigator.clipboard?.writeText(response)}>copiar</button>
+            </div>
+            <div className="answer-body">
+              <Markdown text={response} />
+            </div>
+          </div>
+        ) : (
+          <p className="muted small">Aún no hay respuesta. Haz clic en un agente, una barra de la línea de tiempo o un evento para ver su detalle.</p>
+        )}
       </div>
     );
   }
@@ -204,36 +228,43 @@ function Header({ title, status, onClose }: { title: string; status: string; onC
 /* ------------------------------------------------------------------ Fallos */
 
 function Errors({ model, spansByRef, onSelect }: { model: FlowModel; spansByRef: Map<string, Span>; onSelect: (s: Selection) => void }) {
-  if (!model.errors.length) return <div className="empty-state ok-state">Sin fallos en este tramo ✓</div>;
-  // Agrupa por tool para ver qué falla más.
-  const byTool = new Map<string, number>();
-  for (const e of model.errors) {
-    const key = e.kind === "tool_end" ? e.data.tool : e.kind === "model" ? "modelo" : e.kind;
-    byTool.set(key, (byTool.get(key) ?? 0) + 1);
-  }
+  const incidents = model.errors.filter((e) => e.kind !== "run_end");
+  if (!incidents.length) return <div className="empty-state ok-state">Sin incidencias en este tramo ✓</div>;
+  const open = incidents.filter((e) => !model.recovered.has(e.id));
+  const recovered = incidents.filter((e) => model.recovered.has(e.id));
+
+  const card = (event: FlowEvent, tone: "err" | "warn") => {
+    const span = event.ref ? spansByRef.get(event.ref) : undefined;
+    return (
+      <button
+        key={event.id}
+        className={`err-card ${tone}`}
+        onClick={() => onSelect(span ? { type: "span", span } : { type: "event", event })}
+      >
+        <div className="err-card-head">
+          <b>{event.title}</b>
+          <span className="muted small">{event.agent_name} · {clock(event.ts)}</span>
+        </div>
+        <pre>{short(decodeShell(String(event.data.error ?? event.data.output ?? event.data.response ?? "")), 400)}</pre>
+      </button>
+    );
+  };
+
   return (
     <div className="errors">
-      <div className="err-summary">
-        {[...byTool.entries()].sort((a, b) => b[1] - a[1]).map(([name, count]) => (
-          <span key={name} className="tool-chip has-error">{name}<b>{count}</b></span>
-        ))}
-      </div>
-      {[...model.errors].reverse().map((event: FlowEvent) => {
-        const span = event.ref ? spansByRef.get(event.ref) : undefined;
-        return (
-          <button
-            key={event.id}
-            className="err-card"
-            onClick={() => onSelect(span ? { type: "span", span } : { type: "event", event })}
-          >
-            <div className="err-card-head">
-              <b>{event.title}</b>
-              <span className="muted small">{event.agent_name} · {clock(event.ts)}</span>
-            </div>
-            <pre>{short(event.data.error ?? event.data.output ?? event.data.response, 400)}</pre>
-          </button>
-        );
-      })}
+      {open.length > 0 && (
+        <>
+          <h5 className="inc-title err-text">Sin resolver · {open.length}</h5>
+          {[...open].reverse().map((e) => card(e, "err"))}
+        </>
+      )}
+      {recovered.length > 0 && (
+        <>
+          <h5 className="inc-title warn-text">Recuperadas · {recovered.length}</h5>
+          <p className="muted small">El agente falló aquí pero siguió y la petición terminó bien.</p>
+          {[...recovered].reverse().map((e) => card(e, "warn"))}
+        </>
+      )}
     </div>
   );
 }

@@ -1,12 +1,14 @@
 import { useEffect, useMemo, useState } from "react";
 import { Composer } from "./components/Composer";
 import { EventLog, FILTERS, type EventFilter } from "./components/EventLog";
-import { FlowGraph } from "./components/FlowGraph";
+import { FlowGraph, FlowLegend } from "./components/FlowGraph";
 import { Inspector, type Tab } from "./components/Inspector";
-import { Kpis } from "./components/Kpis";
+import { Kpis, TimeSplit } from "./components/Kpis";
 import { Sidebar } from "./components/Sidebar";
 import { Timeline } from "./components/Timeline";
-import { ago, short, STATUS_LABEL } from "./format";
+import { ago, short } from "./format";
+import type { FlowModel } from "./model";
+import type { ExecutionState } from "./types";
 import { buildModel, splitRuns } from "./model";
 import type { Selection, Span } from "./types";
 import { useFlowData } from "./useFlowData";
@@ -20,7 +22,30 @@ function usePanel(key: string): [boolean, () => void] {
   return [open, () => setOpen((v) => { localStorage.setItem(key, v ? "0" : "1"); return !v; })];
 }
 
-const LIVE_LABEL = { connecting: "conectando", live: "en vivo", offline: "sin conexión" };
+const LIVE_LABEL = { connecting: "Conectando", live: "En vivo", offline: "Sin conexión" };
+
+function capitalize(text: string | null | undefined): string {
+  return text ? text.charAt(0).toUpperCase() + text.slice(1) : "";
+}
+
+/** «Completada · 1 incidencia recuperada», «En curso», «Falló · 3 sin resolver»… */
+function ExecutionStatusChip({ model, state }: { model: FlowModel; state: ExecutionState }) {
+  const { recovered, open } = model.totals.incidents;
+  const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
+  let tone = "ok";
+  let label = "Completada";
+  if (state === "running") [tone, label] = ["active", "En curso"];
+  else if (state === "waiting") [tone, label] = ["waiting", "Esperando tu respuesta"];
+  else if (state === "idle") [tone, label] = ["idle", "Sin eventos"];
+  else if (state === "error" || open > 0) {
+    tone = "error";
+    label = `${state === "error" ? "Falló" : "Completada"} · ${plural(open, "incidencia sin resolver", "incidencias sin resolver")}`;
+  } else if (recovered > 0) {
+    tone = "warn";
+    label = `Completada · ${plural(recovered, "incidencia recuperada", "incidencias recuperadas")}`;
+  }
+  return <span className={`state-chip tone-${tone}`}>{label}</span>;
+}
 
 export default function App() {
   const data = useFlowData();
@@ -120,7 +145,7 @@ export default function App() {
             <svg viewBox="0 0 16 16" width="16" height="16"><rect x="1.5" y="2.5" width="13" height="11" rx="2" fill="none" stroke="currentColor" /><rect x="2" y="3" width="4" height="10" fill="currentColor" opacity={leftOpen ? 0.9 : 0.2} /></svg>
           </button>
           <span className="brand-mark" aria-hidden />
-          <strong>Factorie-IA</strong>
+          <strong className="brand-name">Factorie-IA</strong>
           <nav className="view-nav">
             <button className={view === "flow" ? "active" : ""} onClick={() => setView("flow")}>Flujo</button>
             <button className={view === "settings" ? "active" : ""} onClick={() => setView("settings")}>Configuración</button>
@@ -154,48 +179,51 @@ export default function App() {
 
         <main className="main">
           <section className="exec-header">
-            <div className="exec-title">
-              <h1>{execution?.project_name ?? "Selecciona una ejecución"}</h1>
-              {execution && (
-                <p className="muted">
-                  <span className={`status-pill p-${execution.state}`}>{STATUS_LABEL[execution.state]}</span>
+            {execution ? (
+              <>
+                <div className="exec-chips">
+                  <ExecutionStatusChip model={fullModel} state={execution.state} />
                   {fullModel.routing && (
                     <span
-                      className={`mode-chip m-${fullModel.routing.mode}`}
+                      className="soft-chip"
                       title={[fullModel.routing.reason, ...(fullModel.routing.signals ?? [])].join("\n")}
                     >
-                      {fullModel.routing.mode === "team" ? "◇ equipo" : "● agente único"}
+                      {fullModel.routing.mode === "team" ? "Equipo de especialistas" : "Agente único"}
                       {fullModel.routing.configured === "auto" ? " · auto" : ""}
                     </span>
                   )}
-                  {" "}{runs.length} {runs.length === 1 ? "petición" : "peticiones"} · última actividad {ago(execution.last_ts)}
-                </p>
-              )}
-            </div>
-            {execution && (
-              <button className="btn" onClick={() => setExplorer({ path: null })} title="Explorador de archivos (Alt+E)">
-                Archivos
-              </button>
-            )}
-            {runs.length > 0 && (
-              <div className="runs" role="tablist" aria-label="Peticiones">
-                <button className={`chip ${runIndex === "all" ? "active" : ""}`} onClick={() => setRunIndex("all")}>
-                  Todas
-                </button>
-                {runs.map((run) => (
-                  <button
-                    key={run.index}
-                    className={`chip run-chip st-${run.status} ${runIndex === run.index ? "active" : ""}`}
-                    onClick={() => {
-                      setRunIndex(run.index);
-                      setSelection(null);
-                    }}
-                    title={run.prompt || run.title}
-                  >
-                    <span className={`state-dot s-${run.status}`} />#{run.index + 1} {short(run.prompt || run.title, 26)}
-                  </button>
-                ))}
-              </div>
+                  <span className="muted small">{ago(execution.last_ts)}</span>
+                  <div className="exec-actions">
+                    <button className="btn" onClick={() => setExplorer({ path: null })} title="Explorador de archivos (Alt+E)">
+                      Archivos
+                    </button>
+                  </div>
+                </div>
+                <h1 className="exec-task">{capitalize(execution.title) || execution.project_name}</h1>
+                <div className="exec-slug">{execution.project_name}</div>
+                {runs.length > 1 && (
+                  <div className="runs" role="tablist" aria-label="Peticiones">
+                    <button className={`chip ${runIndex === "all" ? "active" : ""}`} onClick={() => setRunIndex("all")}>
+                      Todas
+                    </button>
+                    {runs.map((run) => (
+                      <button
+                        key={run.index}
+                        className={`chip run-chip ${runIndex === run.index ? "active" : ""}`}
+                        onClick={() => {
+                          setRunIndex(run.index);
+                          setSelection(null);
+                        }}
+                        title={run.prompt || run.title}
+                      >
+                        <span className={`state-dot s-${run.status}`} />#{run.index + 1} {short(run.prompt || run.title, 30)}
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </>
+            ) : (
+              <h1 className="exec-task">Selecciona una ejecución</h1>
             )}
           </section>
 
@@ -212,11 +240,15 @@ export default function App() {
           ) : (
             <>
               <Kpis model={model} />
+              <TimeSplit model={model} />
 
               <section className="panel">
                 <div className="panel-head">
-                  <h3>Mapa de interacción</h3>
-                  <span className="muted small">Quién delega en quién, qué tools usa cada agente y dónde falla. Clic en un agente para filtrar.</span>
+                  <div>
+                    <h3>Mapa de interacción</h3>
+                    <p className="muted small">Quién delega en quién, qué tools usa cada agente y dónde falla. Clic en un agente para filtrar.</p>
+                  </div>
+                  <FlowLegend model={model} />
                 </div>
                 <FlowGraph model={model} selectedAgent={agentFilter} onSelectAgent={selectAgent} />
               </section>

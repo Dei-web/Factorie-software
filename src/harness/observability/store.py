@@ -124,10 +124,23 @@ class FlowEventStore:
                        COUNT(*) AS events,
                        SUM(CASE WHEN status = 'error' THEN 1 ELSE 0 END) AS errors,
                        COUNT(DISTINCT agent_id) AS agents,
+                       COUNT(DISTINCT CASE WHEN parent_agent_id IS NOT NULL THEN agent_id END) AS subagents,
+                       SUM(CASE WHEN kind = 'tool_end' THEN 1 ELSE 0 END) AS tools,
+                       SUM(CASE WHEN kind = 'run_start' AND parent_agent_id IS NULL THEN 1 ELSE 0 END) AS runs,
                        MIN(ts) AS first_ts,
                        MAX(ts) AS last_ts
                 FROM flow_events
                 GROUP BY execution_id
+            """).fetchall()
+            prompts = connection.execute("""
+                SELECT f.execution_id, json_extract(f.data, '$.prompt') AS prompt
+                FROM flow_events f
+                JOIN (
+                    SELECT execution_id, MIN(id) AS id FROM flow_events
+                    WHERE kind = 'run_start' AND parent_agent_id IS NULL
+                      AND COALESCE(json_extract(data, '$.prompt'), '') != ''
+                    GROUP BY execution_id
+                ) first ON first.id = f.id
             """).fetchall()
             last_kinds = connection.execute("""
                 SELECT f.execution_id, f.kind, f.status
@@ -140,6 +153,12 @@ class FlowEventStore:
             """).fetchall()
 
         result = {row["execution_id"]: dict(row) for row in rows}
+        for row in prompts:
+            prompt = row["prompt"] or ""
+            # El primer mensaje lleva cabeceras (EXECUTION_ID, WORKDIR): interesa solo la tarea.
+            if "TAREA:" in prompt:
+                prompt = prompt.split("TAREA:", 1)[1]
+            result.setdefault(row["execution_id"], {})["title"] = " ".join(prompt.split())[:160]
         for row in last_kinds:
             state = {
                 "run_start": "running",

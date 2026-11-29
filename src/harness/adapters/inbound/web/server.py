@@ -15,15 +15,20 @@ from pathlib import Path
 
 from starlette.applications import Starlette
 from starlette.requests import Request
-from starlette.responses import FileResponse, HTMLResponse, JSONResponse, StreamingResponse
+from starlette.responses import (
+    FileResponse,
+    HTMLResponse,
+    JSONResponse,
+    StreamingResponse,
+)
 from starlette.routing import Mount, Route
 from starlette.staticfiles import StaticFiles
 
-from harness.config.settings import GENERATED_PROJECTS_DIR, PROJECT_ROOT
-from harness.memory.manager import MemoryManager
 from harness.adapters.inbound.web import config_api
 from harness.adapters.inbound.web.session import WebSession
 from harness.config.agent_config import load_config
+from harness.config.settings import GENERATED_PROJECTS_DIR, PROJECT_ROOT
+from harness.memory.manager import MemoryManager
 from harness.observability.store import FlowEventStore
 
 # Build de React (frontend/): `cd frontend && npm install && npm run build`.
@@ -66,6 +71,10 @@ async def overview(request: Request):
                 "events": summary.get("events", 0),
                 "errors": summary.get("errors", 0) or 0,
                 "agents": summary.get("agents", 0),
+                "subagents": summary.get("subagents", 0) or 0,
+                "tools": summary.get("tools", 0) or 0,
+                "runs": summary.get("runs", 0) or 0,
+                "title": summary.get("title"),
                 "first_ts": summary.get("first_ts"),
                 "last_ts": summary.get("last_ts"),
                 "state": summary.get("state", "idle" if not summary else "done"),

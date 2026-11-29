@@ -44,6 +44,7 @@ export interface Delegation {
   parentId: string;
   childId: string | null;
   task: string;
+  role: string | null;
   ts: number;
   status: EventStatus;
 }
@@ -71,6 +72,8 @@ export interface FlowModel {
   spans: Span[];
   delegations: Delegation[];
   errors: FlowEvent[];
+  /** Ids de errores de los que el agente se recuperó (la petición terminó bien después). */
+  recovered: Set<number>;
   todos: Todo[] | null;
   pendingQuestion: string | null;
   startTs: number;
@@ -78,6 +81,13 @@ export interface FlowModel {
   running: boolean;
   totals: {
     duration: number;
+    /** Tiempo trabajando (suma de peticiones), sin las pausas entre una y otra. */
+    active: number;
+    rootModelTime: number;
+    rootToolTime: number;
+    toolOk: number;
+    toolErrors: number;
+    incidents: { recovered: number; open: number };
     requests: number;
     modelCalls: number;
     toolCalls: number;
@@ -144,6 +154,11 @@ export function buildModel(events: FlowEvent[], now = Date.now() / 1000): FlowMo
   let running = false;
   let requests = 0;
   let routing: RoutingInfo | null = null;
+  const recovered = new Set<number>();
+  let runErrors: number[] = [];
+  let runStart: number | null = null;
+  let active = 0;
+  let rootId: string | null = null;
   let budgetExceeded: { spent: number; budget: number } | null = null;
 
   const agentFor = (event: FlowEvent): AgentNode => {
@@ -177,6 +192,20 @@ export function buildModel(events: FlowEvent[], now = Date.now() / 1000): FlowMo
     if (event.status === "error") {
       errors.push(event);
       agent.errors += 1;
+      if (event.kind !== "run_end" && event.kind !== "exception") runErrors.push(event.id);
+    }
+    const isRoot = !event.parent_agent_id;
+    if (isRoot && !rootId) rootId = event.agent_id;
+    if (isRoot && event.kind === "run_start") {
+      runErrors = [];
+      runStart = event.ts;
+    }
+    if (isRoot && ["run_end", "handoff", "exception"].includes(event.kind) && runStart !== null) {
+      active += event.ts - runStart;
+      runStart = null;
+      // La petición terminó bien: lo que falló por el camino fue una incidencia recuperada.
+      if (event.kind === "run_end" && event.status !== "error") runErrors.forEach((id) => recovered.add(id));
+      if (event.kind !== "handoff") runErrors = [];
     }
 
     switch (event.kind) {
@@ -285,6 +314,7 @@ export function buildModel(events: FlowEvent[], now = Date.now() / 1000): FlowMo
             parentId: event.agent_id,
             childId: null,
             task: String(data.input?.task ?? ""),
+            role: data.input?.agent_type ? String(data.input.agent_type) : null,
             ts: event.ts,
             status: "running",
           });
@@ -355,8 +385,15 @@ export function buildModel(events: FlowEvent[], now = Date.now() / 1000): FlowMo
     tokens.total += agent.tokens.total;
   }
 
-  const sum = (kind: Span["kind"]) =>
-    spans.filter((s) => s.kind === kind && s.end !== null).reduce((acc, s) => acc + (s.end! - s.start), 0);
+  const sum = (kind: Span["kind"], agentId?: string | null) =>
+    spans
+      .filter((s) => s.kind === kind && s.end !== null && (agentId === undefined || s.agentId === agentId))
+      .reduce((acc, s) => acc + (s.end! - s.start), 0);
+  if (runStart !== null) active += Math.max(now, lastTs) - runStart;
+  const toolEnds = events.filter((e) => e.kind === "tool_end");
+  const toolErrors = toolEnds.filter((e) => e.status === "error").length;
+  const incidentErrors = errors.filter((e) => e.kind !== "run_end" && e.kind !== "exception");
+  const recoveredCount = incidentErrors.filter((e) => recovered.has(e.id)).length;
 
   return {
     events,
@@ -366,6 +403,7 @@ export function buildModel(events: FlowEvent[], now = Date.now() / 1000): FlowMo
     spans,
     delegations: [...delegations.values()],
     errors,
+    recovered,
     todos,
     pendingQuestion,
     startTs,
@@ -373,6 +411,12 @@ export function buildModel(events: FlowEvent[], now = Date.now() / 1000): FlowMo
     running,
     totals: {
       duration: Math.max(0, endTs - startTs),
+      active,
+      rootModelTime: sum("model", rootId),
+      rootToolTime: sum("tool", rootId),
+      toolOk: toolEnds.length - toolErrors,
+      toolErrors,
+      incidents: { recovered: recoveredCount, open: incidentErrors.length - recoveredCount },
       requests,
       modelCalls: list.reduce((a, g) => a + g.modelCalls, 0),
       toolCalls: list.reduce((a, g) => a + g.toolCalls, 0),

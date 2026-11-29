@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { api } from "../api";
 import { CodeView } from "../code/CodeView";
 import { short } from "../format";
@@ -16,6 +16,8 @@ export function Composer({ web, selected, onStatus, onGoToWeb }: Props) {
   const [text, setText] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [sending, setSending] = useState(false);
+  const [menu, setMenu] = useState(false);
+  const menuRef = useRef<HTMLDivElement>(null);
 
   const pending = web?.pending ?? [];
   const current: PendingInterrupt | undefined = pending[0];
@@ -23,9 +25,19 @@ export function Composer({ web, selected, onStatus, onGoToWeb }: Props) {
   const approval = current?.kind === "approval" ? current : undefined;
   const busy = !!web?.busy;
 
+  useEffect(() => {
+    if (!menu) return;
+    const close = (e: MouseEvent) => {
+      if (!menuRef.current?.contains(e.target as Node)) setMenu(false);
+    };
+    window.addEventListener("mousedown", close);
+    return () => window.removeEventListener("mousedown", close);
+  }, [menu]);
+
   const run = async (action: () => Promise<WebStatus>, clear = true) => {
     setError(null);
     setSending(true);
+    setMenu(false);
     try {
       onStatus(await action());
       if (clear) setText("");
@@ -48,10 +60,13 @@ export function Composer({ web, selected, onStatus, onGoToWeb }: Props) {
   return (
     <section className={`composer ${current ? "has-pending" : ""}`}>
       <div className="composer-status">
-        <span className={`state-dot ${busy ? "s-running" : current ? "s-waiting" : "s-done"}`} />
+        {busy && <span className="status-icon dot dot-running" aria-hidden />}
         <span>
-          Conversación web
-          {web?.project ? <> · proyecto <b>{web.project}</b></> : " · proyecto nuevo"}
+          {web?.project ? (
+            <>Conversación en <b>{web.project}</b></>
+          ) : (
+            "Nueva conversación · se creará un proyecto"
+          )}
           {busy && (web?.stopping ? " · deteniendo…" : " · el agente está trabajando…")}
           {pending.length > 1 && ` · ${pending.length} pendientes`}
         </span>
@@ -100,44 +115,54 @@ export function Composer({ web, selected, onStatus, onGoToWeb }: Props) {
             submit();
           }}
         >
-          <textarea
-            rows={2}
-            value={text}
-            disabled={busy}
-            placeholder={question ? "Responde al agente…" : "Describe una tarea para Factorie-IA…  (Ctrl+Enter para enviar)"}
-            onChange={(e) => setText(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) submit();
-            }}
-          />
-          <div className="composer-actions">
-            {busy ? (
-              <button type="button" className="btn danger" disabled={web?.stopping} onClick={() => void run(api.stop, false)}>
-                {web?.stopping ? "Deteniendo…" : "Detener"}
-              </button>
-            ) : (
-              <button type="submit" className="btn primary" disabled={sending || !text.trim()}>
-                {question ? "Responder" : "Enviar"}
-              </button>
+          <label className="composer-input">
+            <span className="sr-only">{question ? "Respuesta" : "Nueva tarea"}</span>
+            <textarea
+              rows={1}
+              value={text}
+              disabled={busy}
+              placeholder={question ? "Responde al agente…  (Ctrl+Enter)" : "Describe una tarea para Factorie-IA…  (Ctrl+Enter)"}
+              onChange={(e) => setText(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) submit();
+              }}
+            />
+          </label>
+          {busy ? (
+            <button type="button" className="btn danger tall" disabled={web?.stopping} onClick={() => void run(api.stop, false)}>
+              {web?.stopping ? "Deteniendo…" : "Detener"}
+            </button>
+          ) : (
+            <button type="submit" className="btn primary tall" disabled={sending || !text.trim()}>
+              {question ? "Responder" : "Enviar"}
+            </button>
+          )}
+          <div className="menu-wrap" ref={menuRef}>
+            <button
+              type="button"
+              className="btn icon tall"
+              aria-label="Más opciones"
+              aria-expanded={menu}
+              onClick={() => setMenu((v) => !v)}
+            >
+              ⋯
+            </button>
+            {menu && (
+              <div className="menu" role="menu">
+                <button role="menuitem" disabled={busy || sending} onClick={() => void run(api.reset, false)}>
+                  Nueva conversación
+                  <small>Empieza de cero en un proyecto nuevo</small>
+                </button>
+                <button
+                  role="menuitem"
+                  disabled={busy || sending || !selected}
+                  onClick={() => selected && void run(() => api.useProject(selected.project_name), false)}
+                >
+                  Trabajar en {selected ? selected.project_name : "este proyecto"}
+                  <small>La siguiente tarea continúa sobre esa carpeta</small>
+                </button>
+              </div>
             )}
-            <button
-              type="button"
-              className="btn"
-              disabled={busy || sending}
-              title="Empieza una conversación y un proyecto nuevos"
-              onClick={() => void run(api.reset, false)}
-            >
-              Nueva
-            </button>
-            <button
-              type="button"
-              className="btn"
-              disabled={busy || sending || !selected}
-              title="La siguiente tarea trabajará sobre el proyecto seleccionado"
-              onClick={() => selected && void run(() => api.useProject(selected.project_name), false)}
-            >
-              Usar este proyecto
-            </button>
           </div>
         </form>
       )}

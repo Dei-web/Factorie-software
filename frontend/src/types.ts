@@ -39,6 +39,10 @@ export interface ExecutionSummary {
   events: number;
   errors: number;
   agents: number;
+  subagents: number;
+  tools: number;
+  runs: number;
+  title: string | null;
   first_ts: number | null;
   last_ts: number | null;
   state: ExecutionState;
