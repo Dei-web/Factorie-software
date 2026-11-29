@@ -137,8 +137,67 @@ class HookRule(BaseModel):
     only_on_error: bool = False
 
 
+# Tools que se le pueden dar a un especialista. "command_tools" y "mcp" agrupan las tools de
+# comando y los servidores MCP configurados.
+SPECIALIST_TOOLS = (
+    "shell", "read", "write", "edit", "web_fetch",
+    "screenshot", "server_check", "handoff_to_user", "command_tools", "mcp",
+)
+
+SPECIALIST_IDS = ("spec_writer", "ux_ui_agent", "coding_agent", "testing_agent")
+
+
+class SpecialistConfig(BaseModel):
+    enabled: bool = True
+    # None = prompt por defecto del código (prompts/) + apéndice del entorno.
+    instructions: str | None = None
+    tools: list[str] = Field(default_factory=list)
+    # None = el mismo modelo que el orquestador.
+    model_id: str | None = None
+
+    @field_validator("tools")
+    @classmethod
+    def _known_tools(cls, value: list[str]) -> list[str]:
+        unknown = [t for t in value if t not in SPECIALIST_TOOLS]
+        if unknown:
+            raise ValueError(f"Tools desconocidas: {unknown}")
+        return value
+
+
+def _default_specialists() -> dict[str, SpecialistConfig]:
+    return {
+        "spec_writer": SpecialistConfig(tools=["read", "write", "edit", "shell", "handoff_to_user"]),
+        "ux_ui_agent": SpecialistConfig(tools=["read", "write", "edit", "screenshot"]),
+        "coding_agent": SpecialistConfig(
+            tools=["shell", "read", "write", "edit", "server_check", "screenshot", "command_tools", "mcp"]
+        ),
+        "testing_agent": SpecialistConfig(
+            tools=["shell", "read", "write", "edit", "server_check", "screenshot", "command_tools", "mcp"]
+        ),
+    }
+
+
+class TeamConfig(BaseModel):
+    """Modo de trabajo: un agente que lo hace todo, o un orquestador que delega en especialistas."""
+
+    mode: Literal["single", "team"] = "team"
+    # Prompt del orquestador en modo equipo (None = prompts/prompt_orchester.py + apéndice).
+    instructions: str | None = None
+    specialists: dict[str, SpecialistConfig] = Field(default_factory=_default_specialists)
+
+    @field_validator("specialists")
+    @classmethod
+    def _complete(cls, value: dict[str, SpecialistConfig]) -> dict[str, SpecialistConfig]:
+        unknown = [k for k in value if k not in SPECIALIST_IDS]
+        if unknown:
+            raise ValueError(f"Especialistas desconocidos: {unknown}")
+        defaults = _default_specialists()
+        return {key: value.get(key, defaults[key]) for key in SPECIALIST_IDS}
+
+
 class FactorieConfig(BaseModel):
     model: ModelConfig = Field(default_factory=ModelConfig)
+    team: TeamConfig = Field(default_factory=TeamConfig)
     orchestrator: AgentSettings = Field(default_factory=AgentSettings)
     rules: list[Rule] = Field(default_factory=list)
     terminal: TerminalPolicy = Field(default_factory=TerminalPolicy)

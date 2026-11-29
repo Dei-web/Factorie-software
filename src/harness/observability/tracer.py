@@ -130,8 +130,9 @@ class FlowTracer(HookProvider):
         self._lock = threading.RLock()
         # id(agent) -> _AgentInfo
         self._agents: dict[int, _AgentInfo] = {}
-        # Llamadas a `subagent` en curso aún sin hijo asignado: [(call_id, parent_id, task)]
-        self._pending_calls: list[tuple[str, str, str]] = []
+        # Llamadas a `subagent` en curso aún sin hijo asignado: [(call_id, parent_id, task, rol)]
+        self._pending_calls: list[tuple[str, str, str, str | None]] = []
+        self._role_count: dict[str, int] = {}
         self._tool_started: dict[str, float] = {}
         self._child_count = 0
 
@@ -162,6 +163,18 @@ class FlowTracer(HookProvider):
     def _info(self, agent: Any) -> _AgentInfo | None:
         return self._agents.get(id(agent))
 
+    def _child_name(self, role: str | None) -> str:
+        """Nombre visible del hijo: el rol del especialista (Coding, Coding #2…) o «Subagente N»."""
+        from harness.prompts.team import SPECIALIST_LABELS
+
+        self._child_count += 1
+        if not role:
+            return f"Subagente {self._child_count}"
+        count = self._role_count.get(role, 0) + 1
+        self._role_count[role] = count
+        label = SPECIALIST_LABELS.get(role, role)
+        return label if count == 1 else f"{label} #{count}"
+
     def _resolve_agent(self, agent: Any, prompt_text: str) -> _AgentInfo:
         """Identifica al agente: el orquestador, o un hijo de una llamada `subagent` pendiente."""
         with self._lock:
@@ -177,11 +190,8 @@ class FlowTracer(HookProvider):
                     self._pending_calls[0],
                 )
                 self._pending_calls.remove(match)
-                call_id, parent_id, _task = match
-                self._child_count += 1
-                info = _AgentInfo(
-                    f"sub-{uuid4().hex[:6]}", f"Subagente {self._child_count}", parent_id, call_id
-                )
+                call_id, parent_id, _task, role = match
+                info = _AgentInfo(f"sub-{uuid4().hex[:6]}", self._child_name(role), parent_id, call_id)
             self._agents[id(agent)] = info
             return info
 
@@ -216,7 +226,7 @@ class FlowTracer(HookProvider):
                 info,
                 "agent_start",
                 status="running",
-                title=f"{info.name} recibe la tarea",
+                title=f"{info.name} continúa" if is_resume else f"{info.name} recibe la tarea",
                 ref=info.call_id,
                 data={"task": _truncate(prompt_text)},
             )
@@ -267,6 +277,11 @@ class FlowTracer(HookProvider):
 
         if info.parent_id is None and stop_reason == "cancelled":
             self._emit(info, "run_end", status="info", title="Detenida por el usuario", data=data)
+            return
+
+        if info.parent_id is not None and stop_reason == "interrupt":
+            self._emit(info, "agent_end", status="waiting", title=f"{info.name} espera al usuario",
+                       ref=info.call_id, data=data)
             return
 
         failed = result is None or stop_reason in {"max_tokens", "guardrail_intervened"}
@@ -329,8 +344,9 @@ class FlowTracer(HookProvider):
 
         if name == SUBAGENT_TOOL:
             task = tool_input.get("task", "") if isinstance(tool_input, dict) else ""
+            role = tool_input.get("agent_type") if isinstance(tool_input, dict) else None
             with self._lock:
-                self._pending_calls.append((call_id, info.agent_id, task))
+                self._pending_calls.append((call_id, info.agent_id, task, role))
 
         self._emit(
             info,

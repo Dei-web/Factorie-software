@@ -78,6 +78,12 @@ export interface FlowModel {
   };
 }
 
+/** El primer mensaje lleva cabeceras (EXECUTION_ID, WORKDIR); interesa solo la tarea. */
+function taskText(prompt: string): string {
+  const index = prompt.indexOf("TAREA:");
+  return index >= 0 ? prompt.slice(index + 6).trim() : prompt;
+}
+
 export function splitRuns(events: FlowEvent[]): Run[] {
   const runs: Run[] = [];
   let current: Run | null = null;
@@ -88,7 +94,7 @@ export function splitRuns(events: FlowEvent[]): Run[] {
         index: runs.length,
         startTs: event.ts,
         endTs: null,
-        prompt: event.kind === "run_start" ? String(event.data.prompt ?? "") : "",
+        prompt: event.kind === "run_start" ? taskText(String(event.data.prompt ?? "")) : "",
         title: event.kind === "run_start" ? event.title : "Eventos",
         status: "running",
         events: [],
@@ -228,6 +234,13 @@ export function buildModel(events: FlowEvent[], now = Date.now() / 1000): FlowMo
           startEvent: event,
           endEvent: null,
         };
+        // La misma llamada vuelve a empezar tras un interrupt (aprobación/pregunta): el tramo
+        // anterior se cierra donde se pausó.
+        const previous = event.ref ? openTools.get(event.ref) : undefined;
+        if (previous) {
+          previous.end = event.ts;
+          previous.status = "waiting";
+        }
         spans.push(span);
         if (event.ref) openTools.set(event.ref, span);
         if (name === "subagent" && event.ref) {

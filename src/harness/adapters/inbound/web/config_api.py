@@ -32,6 +32,19 @@ BUILTIN_TOOLS = [
     {"id": "server_check", "label": "server_check", "description": "Arranca un servidor, comprueba que responde y lo apaga."},
 ]
 
+SPECIALIST_TOOL_CATALOG = [
+    {"id": "shell", "label": "shell"},
+    {"id": "read", "label": "read"},
+    {"id": "write", "label": "write"},
+    {"id": "edit", "label": "edit"},
+    {"id": "web_fetch", "label": "web_fetch"},
+    {"id": "screenshot", "label": "screenshot"},
+    {"id": "server_check", "label": "server_check"},
+    {"id": "handoff_to_user", "label": "preguntar al usuario"},
+    {"id": "command_tools", "label": "tools de comando"},
+    {"id": "mcp", "label": "MCP"},
+]
+
 PROVIDERS = [
     {"id": "nvidia", "label": "NVIDIA", "base_url": "https://integrate.api.nvidia.com/v1", "api_key_env": "NVIDIA_API_KEY"},
     {"id": "openrouter", "label": "OpenRouter", "base_url": "https://openrouter.ai/api/v1", "api_key_env": "OPENROUTER_API_KEY"},
@@ -52,13 +65,31 @@ def _key_status(env_name: str) -> bool:
 
 async def get_config(request: Request):
     from harness.prompts.prompt_agent import AGENT_INSTRUCTIONS
+    from harness.prompts.team import (
+        DEFAULT_SPECIALIST_PROMPTS,
+        DEFAULT_TEAM_ORCHESTRATOR,
+        SPECIALIST_DESCRIPTIONS,
+        SPECIALIST_LABELS,
+    )
 
     config = load_config()
     return JSONResponse(
         {
             "config": config.model_dump(mode="json"),
-            "defaults": {"instructions": AGENT_INSTRUCTIONS},
-            "catalog": {"builtin_tools": BUILTIN_TOOLS, "providers": PROVIDERS},
+            "defaults": {
+                "instructions": AGENT_INSTRUCTIONS,
+                "team_instructions": DEFAULT_TEAM_ORCHESTRATOR,
+                "specialists": DEFAULT_SPECIALIST_PROMPTS,
+            },
+            "catalog": {
+                "builtin_tools": BUILTIN_TOOLS,
+                "providers": PROVIDERS,
+                "specialist_tools": SPECIALIST_TOOL_CATALOG,
+                "specialists": [
+                    {"id": key, "label": SPECIALIST_LABELS[key], "description": SPECIALIST_DESCRIPTIONS[key]}
+                    for key in SPECIALIST_LABELS
+                ],
+            },
             "api_key_set": _key_status(config.model.api_key_env),
         }
     )

@@ -1,10 +1,11 @@
 import { useEffect, useMemo, useState } from "react";
 import { api } from "../api";
-import type { ConfigResponse, FactorieConfig, HookRule, McpServer, ShellAction } from "../types";
+import type { ConfigResponse, FactorieConfig, HookRule, McpServer, ShellAction, SpecialistId } from "../types";
 import { FormRow, KeyValueInput, ListActions, move, Section, Segmented, TextEditor, Toggle } from "./controls";
 
 const NAV = [
   { id: "model", label: "Modelo" },
+  { id: "team", label: "Equipo" },
   { id: "prompt", label: "Prompt" },
   { id: "rules", label: "Reglas" },
   { id: "terminal", label: "Terminal" },
@@ -122,7 +123,8 @@ export function SettingsPage() {
 
       <div className="settings-body">
         <ModelSection draft={draft} update={update} loaded={loaded} onKeySaved={() => setLoaded({ ...loaded, api_key_set: true })} />
-        <PromptSection draft={draft} update={update} defaults={loaded.defaults.instructions} />
+        <TeamSection draft={draft} update={update} loaded={loaded} />
+        <PromptSection draft={draft} update={update} loaded={loaded} />
         <RulesSection draft={draft} update={update} />
         <TerminalSection draft={draft} update={update} />
         <ToolsSection draft={draft} update={update} loaded={loaded} />
@@ -256,25 +258,146 @@ function ModelSection({ draft, update, loaded, onKeySaved }: SectionProps & { lo
 }
 
 /* ------------------------------------------------------------------ prompt */
-function PromptSection({ draft, update, defaults }: SectionProps & { defaults: string }) {
-  const custom = draft.orchestrator.instructions !== null;
-  const value = draft.orchestrator.instructions ?? defaults;
+function PromptSection({ draft, update, loaded }: SectionProps & { loaded: ConfigResponse }) {
+  const team = draft.team.mode === "team";
+  const defaults = team ? loaded.defaults.team_instructions : loaded.defaults.instructions;
+  const current = team ? draft.team.instructions : draft.orchestrator.instructions;
+  const set = (value: string | null) =>
+    update((c) => {
+      if (team) c.team.instructions = value;
+      else c.orchestrator.instructions = value;
+    });
+  const custom = current !== null;
+  const value = current ?? defaults;
   return (
     <Section
       id="prompt"
-      title="Prompt del orquestador"
-      description="Instrucciones del agente principal. Las reglas activas se añaden al final automáticamente."
+      title={team ? "Prompt del orquestador (modo equipo)" : "Prompt del agente (modo agente único)"}
+      description={
+        team
+          ? "Coordina y delega. Se le añade automáticamente un apéndice con los especialistas activos, la carpeta del proyecto y las reglas."
+          : "Instrucciones del agente que lo hace todo. Las reglas activas se añaden al final automáticamente."
+      }
       actions={
         custom ? (
-          <button className="btn" onClick={() => update((c) => { c.orchestrator.instructions = null; })}>Restaurar por defecto</button>
+          <button className="btn" onClick={() => set(null)}>Restaurar por defecto</button>
         ) : (
-          <button className="btn primary" onClick={() => update((c) => { c.orchestrator.instructions = defaults; })}>Personalizar</button>
+          <button className="btn primary" onClick={() => set(defaults)}>Personalizar</button>
         )
       }
     >
-      {!custom && <p className="muted small">Usando el prompt por defecto del código (<code>prompts/prompt_agent.py</code>). Pulsa «Personalizar» para editarlo.</p>}
-      <TextEditor value={value} readOnly={!custom} minRows={18} onChange={(v) => update((c) => { c.orchestrator.instructions = v; })} />
+      {!custom && (
+        <p className="muted small">
+          Usando el prompt por defecto del código (<code>{team ? "prompts/prompt_orchester.py" : "prompts/prompt_agent.py"}</code>). Pulsa «Personalizar» para editarlo.
+        </p>
+      )}
+      <TextEditor value={value} readOnly={!custom} minRows={18} onChange={(v) => set(v)} />
       <p className="muted small">{value.length.toLocaleString("es")} caracteres · ~{Math.round(value.length / 4).toLocaleString("es")} tokens</p>
+    </Section>
+  );
+}
+
+/* ------------------------------------------------------------------ equipo */
+function TeamSection({ draft, update, loaded }: SectionProps & { loaded: ConfigResponse }) {
+  const [openPrompt, setOpenPrompt] = useState<SpecialistId | null>(null);
+  const team = draft.team.mode === "team";
+  const enabledCount = Object.values(draft.team.specialists).filter((s) => s.enabled).length;
+
+  return (
+    <Section
+      id="team"
+      title="Equipo de agentes"
+      description="En modo equipo el orquestador no escribe código: solo lee, planifica y delega en los especialistas, que trabajan sobre la misma carpeta del proyecto."
+    >
+      <FormRow label="Modo de trabajo">
+        <Segmented
+          value={draft.team.mode}
+          options={[
+            { value: "team", label: "Equipo de especialistas" },
+            { value: "single", label: "Agente único" },
+          ]}
+          onChange={(v) => update((c) => { c.team.mode = v; })}
+        />
+      </FormRow>
+      <p className="muted small">
+        {team
+          ? "Más control y separación de roles, pero más llamadas al modelo (cada especialista empieza con su propio contexto)."
+          : "Un solo agente con todas las tools: más rápido y barato. Los especialistas no se usan."}
+        {team && enabledCount === 0 && <b className="err-text"> Sin especialistas activos se usará el agente único.</b>}
+      </p>
+
+      <div className={`team-grid ${team ? "" : "off"}`}>
+        {loaded.catalog.specialists.map(({ id, label, description }) => {
+          const spec = draft.team.specialists[id];
+          const custom = spec.instructions !== null;
+          return (
+            <div key={id} className={`specialist ${spec.enabled ? "" : "off"}`}>
+              <div className="card-editor-head">
+                <Toggle checked={spec.enabled} onChange={(v) => update((c) => { c.team.specialists[id].enabled = v; })} />
+                <div className="specialist-name">
+                  <b>{label}</b>
+                  <code>{id}</code>
+                </div>
+              </div>
+              <p className="muted small">{description}</p>
+              <FormRow label="Modelo" hint="vacío = el del orquestador">
+                <input
+                  className="input mono"
+                  list="model-list"
+                  value={spec.model_id ?? ""}
+                  placeholder={`heredado · ${draft.model.model_id}`}
+                  onChange={(e) => update((c) => { c.team.specialists[id].model_id = e.target.value.trim() || null; })}
+                />
+              </FormRow>
+              <div className="form-row">
+                <span className="form-label">Tools</span>
+                <div className="tool-toggles">
+                  {loaded.catalog.specialist_tools.map((tool) => {
+                    const on = spec.tools.includes(tool.id);
+                    return (
+                      <button
+                        key={tool.id}
+                        type="button"
+                        className={`tool-toggle ${on ? "on" : ""}`}
+                        onClick={() =>
+                          update((c) => {
+                            const list = c.team.specialists[id].tools;
+                            c.team.specialists[id].tools = on ? list.filter((t) => t !== tool.id) : [...list, tool.id];
+                          })
+                        }
+                      >
+                        {tool.label}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+              <div className="specialist-prompt">
+                <button className="link" onClick={() => setOpenPrompt(openPrompt === id ? null : id)}>
+                  {openPrompt === id ? "Ocultar prompt" : custom ? "Editar prompt (personalizado)" : "Ver / personalizar prompt"}
+                </button>
+                {openPrompt === id && (
+                  <>
+                    <div className="inline-actions">
+                      {custom ? (
+                        <button className="btn" onClick={() => update((c) => { c.team.specialists[id].instructions = null; })}>Restaurar por defecto</button>
+                      ) : (
+                        <button className="btn primary" onClick={() => update((c) => { c.team.specialists[id].instructions = loaded.defaults.specialists[id]; })}>Personalizar</button>
+                      )}
+                    </div>
+                    <TextEditor
+                      value={spec.instructions ?? loaded.defaults.specialists[id]}
+                      readOnly={!custom}
+                      minRows={14}
+                      onChange={(v) => update((c) => { c.team.specialists[id].instructions = v; })}
+                    />
+                  </>
+                )}
+              </div>
+            </div>
+          );
+        })}
+      </div>
     </Section>
   );
 }
@@ -374,7 +497,12 @@ function ToolsSection({ draft, update, loaded }: SectionProps & { loaded: Config
         </button>
       }
     >
-      <div className="tool-grid">
+      {draft.team.mode === "team" && (
+        <p className="muted small">
+          En modo equipo estas casillas no se usan: el orquestador solo tiene <code>read</code>, <code>subagent</code> y <code>handoff_to_user</code>, y las tools de cada especialista se eligen en «Equipo».
+        </p>
+      )}
+      <div className={`tool-grid ${draft.team.mode === "team" ? "off" : ""}`}>
         {loaded.catalog.builtin_tools.map((t) => (
           <div key={t.id} className={`tool-card ${tools[t.id] ? "" : "off"}`}>
             <div className="tool-card-head">

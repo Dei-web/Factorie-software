@@ -1,0 +1,114 @@
+"""Prompts del modo equipo: los prompts de cada rol (prompt_*.py) más un apéndice con el
+entorno real de Factorie-IA (carpeta del proyecto, tools disponibles y cómo delegar).
+
+El apéndice se añade siempre, también a los prompts personalizados desde el panel, para que
+el agente sepa con qué herramientas cuenta de verdad.
+"""
+
+from harness.prompts.promp_coding import CODING_SYSTEM_PROMPT
+from harness.prompts.prompt_orchester import ORCHESTER_SYSTEM_PROMPT
+from harness.prompts.prompt_spec_writer import SPEC_WRITER_SYSTEM_PROMPT
+from harness.prompts.prompt_testing import TESTING_SYSTEM_PROMPT
+from harness.prompts.prompt_ux_ui import UX_UI_SYSTEM_PROMPT
+
+# El orquestador original incluye reglas de una memoria persistente que este harness no tiene;
+# el estado se lleva con todo_write y los artefactos en disco.
+DEFAULT_TEAM_ORCHESTRATOR = ORCHESTER_SYSTEM_PROMPT.split("## PERSISTENT MEMORY RULES")[0].rstrip() + "\n"
+
+DEFAULT_SPECIALIST_PROMPTS = {
+    "spec_writer": SPEC_WRITER_SYSTEM_PROMPT,
+    "ux_ui_agent": UX_UI_SYSTEM_PROMPT,
+    "coding_agent": CODING_SYSTEM_PROMPT,
+    "testing_agent": TESTING_SYSTEM_PROMPT,
+}
+
+SPECIALIST_LABELS = {
+    "spec_writer": "Spec Writer",
+    "ux_ui_agent": "UX/UI",
+    "coding_agent": "Coding",
+    "testing_agent": "Testing",
+}
+
+# Lo que ve el orquestador en el enum `agent_type` de la tool `subagent`.
+SPECIALIST_DESCRIPTIONS = {
+    "spec_writer": "Spec Writer: requisitos, arquitectura, contratos y plan de tareas (escribe spec/). Puede preguntar al usuario.",
+    "ux_ui_agent": "UX/UI: flujos, estructura de pantallas, componentes, estilo visual y estados de la interfaz.",
+    "coding_agent": "Coding: implementa en el código del proyecto y verifica que compila y arranca.",
+    "testing_agent": "Testing: verificación independiente (tests, servidores, capturas); devuelve PASS/FAIL/BLOCKED/PARTIAL con defectos.",
+}
+
+TOOL_HELP = {
+    "shell": "`shell`: ejecutar comandos en la carpeta del proyecto (sujeto a la política de terminal)",
+    "read": "`read`: leer archivos y listar directorios",
+    "write": "`write`: crear o sobrescribir archivos",
+    "edit": "`edit`: reemplazar texto exacto en un archivo",
+    "web_fetch": "`web_fetch`: leer páginas web",
+    "screenshot": "`screenshot`: capturar una página web o HTML del proyecto para revisarla",
+    "server_check": "`server_check`: arrancar un servidor, comprobar que responde y apagarlo (nunca uses `&` en shell)",
+    "handoff_to_user": "`handoff_to_user`: hacerle una pregunta al usuario y esperar su respuesta",
+    "command_tools": "tools de comando definidas por el usuario",
+    "mcp": "tools de los servidores MCP configurados",
+}
+
+
+def _rules_block(rules: list[str]) -> str:
+    if not rules:
+        return ""
+    return "\n\n# Reglas del usuario (obligatorias)\n" + "\n".join(f"- {r}" for r in rules)
+
+
+def orchestrator_appendix(enabled: list[str], workdir: str) -> str:
+    agents = "\n".join(f"- `{key}` — {SPECIALIST_DESCRIPTIONS[key]}" for key in enabled)
+    return f"""
+
+## RUNTIME — CÓMO FUNCIONA ESTE EQUIPO EN FACTORIE-IA
+
+Carpeta del proyecto (WORKDIR): `{workdir}`
+
+Especialistas disponibles ahora mismo (solo estos; si falta uno, no lo inventes):
+{agents}
+
+- Delegas con la tool `subagent`, indicando `agent_type` (uno de los de arriba) y `task`. El
+  `task` es TODO lo que el especialista sabrá: objetivo, contexto, entradas (rutas de archivos
+  como `spec/...`), alcance, restricciones, criterios de aceptación y el informe que debe devolver.
+- Cada delegación espera a que el especialista termine y te devuelve su informe final.
+- Con `context: "no_tools"` el especialista ve además los mensajes de texto de esta conversación
+  (útil para pasarle lo que dijo el usuario). Por defecto empieza de cero.
+- Todos trabajan sobre la misma carpeta del proyecto: los artefactos se pasan por archivos.
+  La especificación vive en `spec/`; pide a cada agente que deje sus entregables en disco.
+- Tú NO tienes `shell`, `write` ni `edit`: no puedes escribir código ni ejecutar comandos. Usa
+  `read` (con rutas absolutas dentro del WORKDIR) para revisar los entregables y validar cada handoff.
+- Lleva el estado del trabajo con `todo_write` (tareas, agente asignado, estado).
+- Lanza varios especialistas en paralelo solo si no tocan los mismos archivos.
+- Si un especialista te devuelve preguntas para el usuario, házselas con `handoff_to_user`.
+- Responde al usuario en su idioma (normalmente español), breve y con el estado real.
+"""
+
+
+def specialist_appendix(key: str, tools: list[str], workdir: str) -> str:
+    available = "\n".join(f"- {TOOL_HELP[t]}" for t in tools if t in TOOL_HELP)
+    can_ask = "handoff_to_user" in tools
+    return f"""
+
+## RUNTIME — TU ENTORNO EN FACTORIE-IA
+
+- Eres `{key}` dentro del equipo; te invoca el orquestador con una tarea concreta.
+- Carpeta del proyecto (WORKDIR): `{workdir}`. Todo tu trabajo va ahí dentro.
+- `read`, `write` y `edit` exigen rutas ABSOLUTAS: `{workdir}/<ruta>`. `shell` ya se ejecuta
+  en esa carpeta, así que ahí puedes usar rutas relativas.
+- Tools disponibles:
+{available}
+- {"Si te falta una decisión que solo puede tomar el usuario, pregúntale con `handoff_to_user`." if can_ask else "No puedes hacer preguntas: si falta información, asume lo razonable, dilo en el informe y sigue."}
+- No hagas commit, push ni deploy salvo que la tarea lo pida explícitamente.
+- Tu ÚLTIMO mensaje es lo único que vuelve al orquestador: pon ahí el informe completo
+  (qué hiciste, archivos, verificación real con comandos y resultados, problemas abiertos).
+- Escribe el informe en el idioma de la tarea.
+"""
+
+
+def build_team_orchestrator_prompt(custom: str | None, enabled: list[str], rules: list[str], workdir: str) -> str:
+    return (custom or DEFAULT_TEAM_ORCHESTRATOR) + orchestrator_appendix(enabled, workdir) + _rules_block(rules)
+
+
+def build_specialist_prompt(key: str, custom: str | None, tools: list[str], rules: list[str], workdir: str) -> str:
+    return (custom or DEFAULT_SPECIALIST_PROMPTS[key]) + specialist_appendix(key, tools, workdir) + _rules_block(rules)

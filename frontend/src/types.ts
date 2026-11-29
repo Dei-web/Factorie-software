@@ -164,8 +164,18 @@ export interface HookRule {
   only_on_error: boolean;
 }
 
+export type SpecialistId = "spec_writer" | "ux_ui_agent" | "coding_agent" | "testing_agent";
+
+export interface SpecialistConfig {
+  enabled: boolean;
+  instructions: string | null;
+  tools: string[];
+  model_id: string | null;
+}
+
 export interface FactorieConfig {
   model: ModelConfig;
+  team: { mode: "single" | "team"; instructions: string | null; specialists: Record<SpecialistId, SpecialistConfig> };
   orchestrator: { instructions: string | null; tools: BuiltinTools };
   rules: { text: string; enabled: boolean }[];
   terminal: { default_action: ShellAction; rules: { pattern: string; action: ShellAction; note: string }[] };
@@ -176,8 +186,10 @@ export interface FactorieConfig {
 
 export interface ConfigResponse {
   config: FactorieConfig;
-  defaults: { instructions: string };
+  defaults: { instructions: string; team_instructions: string; specialists: Record<SpecialistId, string> };
   catalog: {
+    specialist_tools: { id: string; label: string }[];
+    specialists: { id: SpecialistId; label: string; description: string }[];
     builtin_tools: { id: keyof BuiltinTools; label: string; description: string }[];
     providers: { id: string; label: string; base_url: string; api_key_env: string }[];
   };
