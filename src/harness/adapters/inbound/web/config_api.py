@@ -18,6 +18,7 @@ from harness.config.agent_config import (
     save_config,
     set_env_value,
 )
+from harness.execution.policy import DEFAULT_DOMAINS, RuntimePolicy
 
 # Catálogo de tools que el panel muestra con su descripción.
 BUILTIN_TOOLS = [
@@ -64,8 +65,8 @@ def _key_status(env_name: str) -> bool:
 
 
 async def get_config(request: Request):
-    from harness.prompts.prompt_agent import AGENT_INSTRUCTIONS
     from harness.prompts.compact import COMPACT_ORCHESTRATOR, COMPACT_SPECIALIST_PROMPTS
+    from harness.prompts.prompt_agent import AGENT_INSTRUCTIONS
     from harness.prompts.team import (
         DEFAULT_SPECIALIST_PROMPTS,
         DEFAULT_TEAM_ORCHESTRATOR,
@@ -87,6 +88,7 @@ async def get_config(request: Request):
             "catalog": {
                 "builtin_tools": BUILTIN_TOOLS,
                 "providers": PROVIDERS,
+                "default_domains": sorted(DEFAULT_DOMAINS),
                 "specialist_tools": SPECIALIST_TOOL_CATALOG,
                 "specialists": [
                     {"id": key, "label": SPECIALIST_LABELS[key], "description": SPECIALIST_DESCRIPTIONS[key]}
@@ -115,6 +117,20 @@ async def put_config(request: Request):
     return JSONResponse(
         {"config": config.model_dump(mode="json"), "api_key_set": _key_status(config.model.api_key_env)}
     )
+
+
+async def allow_domain(request: Request):
+    """Añade un dominio bloqueado a la lista de la red controlada."""
+    body = await request.json()
+    config = load_config()
+    policy = config.sandbox.model_dump()
+    policy["allowed_domains"].append(str(body.get("domain", "")))
+    try:
+        config.sandbox = RuntimePolicy.model_validate(policy)
+    except ValidationError as error:
+        return _error(error.errors()[0]["msg"])
+    save_config(config)
+    return JSONResponse({"allowed_domains": config.sandbox.allowed_domains})
 
 
 async def post_api_key(request: Request):
@@ -150,7 +166,7 @@ async def test_mcp(request: Request):
 
     try:
         server = McpServer.model_validate(await request.json())
-        tools = await asyncio.wait_for(asyncio.to_thread(list_server_tools, server), timeout=60)
+        tools = await asyncio.wait_for(asyncio.to_thread(list_server_tools, server), timeout=150)
     except Exception as error:
         return _error(f"{type(error).__name__}: {error}", 502)
     return JSONResponse({"tools": tools})
@@ -188,6 +204,7 @@ async def test_route(request: Request):
 routes = [
     Route("/api/config", get_config),
     Route("/api/config", put_config, methods=["PUT"]),
+    Route("/api/config/allow-domain", allow_domain, methods=["POST"]),
     Route("/api/config/api-key", post_api_key, methods=["POST"]),
     Route("/api/config/models", list_models),
     Route("/api/config/mcp-test", test_mcp, methods=["POST"]),

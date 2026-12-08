@@ -4,11 +4,12 @@ import { CodeView } from "../code/CodeView";
 import { DiffView } from "../code/DiffView";
 import { decodeShell } from "../code/signs";
 import { Markdown } from "./Markdown";
+import { RuntimePanel } from "./RuntimePanel";
 import { bytes, clock, duration, short, STATUS_LABEL, tokens } from "../format";
 import type { FlowModel } from "../model";
 import type { ExecutionSummary, FlowEvent, ProjectFile, Selection, Span } from "../types";
 
-export type Tab = "detail" | "errors" | "todos" | "files";
+export type Tab = "detail" | "errors" | "todos" | "files" | "runtime";
 
 interface Props {
   tab: Tab;
@@ -27,6 +28,7 @@ export function Inspector({ tab, onTab, model, execution, selection, onSelect, s
     { id: "errors", label: "Incidencias", badge: model.errors.filter((e) => e.kind !== "run_end").length },
     { id: "todos", label: "Tareas", badge: model.todos?.filter((t) => t.status !== "completed").length },
     { id: "files", label: "Archivos" },
+    { id: "runtime", label: "Entorno" },
   ];
 
   return (
@@ -48,6 +50,7 @@ export function Inspector({ tab, onTab, model, execution, selection, onSelect, s
         {tab === "errors" && <Errors model={model} spansByRef={spansByRef} onSelect={(s) => { onSelect(s); onTab("detail"); }} />}
         {tab === "todos" && <Todos model={model} />}
         {tab === "files" && execution && <Files execution={execution} version={model.events.length} events={model.events} onOpen={onOpenFile} />}
+        {tab === "runtime" && execution && <RuntimePanel key={execution.execution_id} execution={execution} />}
       </div>
     </aside>
   );

@@ -19,6 +19,8 @@ export function useFlowData() {
 
   const selectedRef = useRef<string | null>(null);
   const followRef = useRef(follow);
+  // Tras «Nueva conversación»: ejecución que se dejó atrás, hasta que empiece la siguiente.
+  const startingFrom = useRef<{ previous: string | null } | null>(null);
   const buffer = useRef<FlowEvent[]>([]);
   const overviewTimer = useRef<number | null>(null);
   followRef.current = follow;
@@ -43,6 +45,7 @@ export function useFlowData() {
   }, [refreshOverview]);
 
   const select = useCallback(async (executionId: string | null) => {
+    startingFrom.current = null;
     selectedRef.current = executionId;
     setSelectedId(executionId);
     buffer.current = [];
@@ -58,6 +61,20 @@ export function useFlowData() {
       setLoading(false);
     }
   }, []);
+
+  /** Limpia la pantalla para una conversación nueva; al crearse su ejecución, se muestra sola. */
+  const startNew = useCallback((previous: string | null) => {
+    void select(null);
+    startingFrom.current = { previous };
+  }, [select]);
+
+  useEffect(() => {
+    const starting = startingFrom.current;
+    if (starting && web?.execution_id && web.execution_id !== starting.previous) {
+      void select(web.execution_id);
+      void refreshOverview();
+    }
+  }, [web, select, refreshOverview]);
 
   // Carga inicial: selecciona la ejecución con actividad más reciente.
   useEffect(() => {
@@ -125,6 +142,7 @@ export function useFlowData() {
     setWeb,
     selectedId,
     select,
+    startNew,
     events,
     loading,
     live,

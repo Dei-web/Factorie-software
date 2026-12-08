@@ -9,6 +9,7 @@ authors = [
 requires-python = ">=3.12"
 dependencies = [
     "mcp>=2.3.0",
+    "psycopg[binary,pool]>=3.2",
     "python-dotenv>=1.2.4",
     "python-telegram-bot>=22.8",
     "starlette>=1.0",
@@ -20,7 +21,17 @@ dependencies = [
 [project.scripts]
 harness = "harness.main:main"
 harness-web = "harness.adapters.inbound.web.server:main"
+harness-preview = "harness.execution.preview:main"
+harness-migrate-sqlite = "harness.memory.migrate_sqlite:main"
 
 [build-system]
 requires = ["uv_build>=0.12.15,<0.13.0"]
 build-backend = "uv_build"
+
+[dependency-groups]
+dev = [
+    "pytest>=8",
+]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

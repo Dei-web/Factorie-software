@@ -13,6 +13,7 @@ from typing import Literal
 from pydantic import BaseModel, Field, field_validator
 
 from harness.config.settings import PROJECT_ROOT
+from harness.execution.policy import RuntimePolicy
 
 CONFIG_PATH = PROJECT_ROOT / "data" / "factorie_config.json"
 ENV_PATH = PROJECT_ROOT / ".env"
@@ -116,6 +117,9 @@ class McpServer(BaseModel):
     url: str = ""
     headers: dict[str, str] = Field(default_factory=dict)
     enabled: bool = True
+    # Dónde corre un servidor stdio en modo Docker. "container": junto al proyecto, que podría leer
+    # su `env` · "host": en tu máquina y SIN aislamiento, para servidores de confianza con tokens.
+    location: Literal["container", "host"] = "container"
 
 
 class HookRule(BaseModel):
@@ -236,6 +240,7 @@ class FactorieConfig(BaseModel):
     orchestrator: AgentSettings = Field(default_factory=AgentSettings)
     rules: list[Rule] = Field(default_factory=list)
     terminal: TerminalPolicy = Field(default_factory=TerminalPolicy)
+    sandbox: RuntimePolicy = Field(default_factory=RuntimePolicy)
     command_tools: list[CommandTool] = Field(default_factory=list)
     mcp_servers: list[McpServer] = Field(default_factory=list)
     hooks: list[HookRule] = Field(default_factory=list)

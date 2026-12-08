@@ -223,12 +223,17 @@ export default function App() {
                 )}
               </>
             ) : (
-              <h1 className="exec-task">Selecciona una ejecución</h1>
+              <h1 className="exec-task">Nueva conversación</h1>
             )}
           </section>
 
           {data.loading && !data.events.length ? (
             <div className="panel empty-state">Cargando eventos…</div>
+          ) : !data.selectedId ? (
+            <div className="panel empty-state big">
+              <h3>Empieza un proyecto nuevo</h3>
+              <p className="muted">Describe la tarea abajo y el flujo aparecerá aquí, o elige un proyecto anterior en la lista.</p>
+            </div>
           ) : !data.events.length ? (
             <div className="panel empty-state big">
               <h3>Esta ejecución no tiene eventos registrados</h3>
@@ -326,6 +331,10 @@ export default function App() {
             onStatus={(status) => {
               data.setWeb(status);
               void data.refreshOverview();
+            }}
+            onNew={() => {
+              data.startNew(data.web?.execution_id ?? null);
+              setTab("detail");
             }}
             onGoToWeb={() => data.web?.execution_id && void data.select(data.web.execution_id)}
           />

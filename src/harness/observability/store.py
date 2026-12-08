@@ -1,51 +1,20 @@
-"""Persistencia de los eventos del flujo de agentes en SQLite.
+"""Persistencia de los eventos del flujo de agentes en PostgreSQL.
 
-Los eventos se guardan en la misma base de datos del harness (``data/harness.db``), así el
+Los eventos se guardan en la misma base de datos del harness, así el
 panel web puede seguir en vivo una ejecución lanzada desde la CLI, Telegram o la propia web,
 aunque corran en procesos distintos.
 """
 
 import json
-import sqlite3
-import threading
 import time
-from pathlib import Path
 from typing import Any
+
+from harness.memory.database import EVENTS_LOCK, Database, clean
 
 
 class FlowEventStore:
-    def __init__(self, database_path: Path):
-        self.database_path = Path(database_path)
-        self.database_path.parent.mkdir(parents=True, exist_ok=True)
-        self._lock = threading.Lock()
-        self._initialize()
-
-    def _connect(self) -> sqlite3.Connection:
-        connection = sqlite3.connect(self.database_path, timeout=10)
-        connection.row_factory = sqlite3.Row
-        return connection
-
-    def _initialize(self) -> None:
-        with self._connect() as connection:
-            connection.execute("PRAGMA journal_mode=WAL")
-            connection.execute("""
-                CREATE TABLE IF NOT EXISTS flow_events (
-                    id INTEGER PRIMARY KEY AUTOINCREMENT,
-                    execution_id TEXT NOT NULL,
-                    ts REAL NOT NULL,
-                    agent_id TEXT NOT NULL,
-                    parent_agent_id TEXT,
-                    agent_name TEXT NOT NULL,
-                    kind TEXT NOT NULL,
-                    status TEXT NOT NULL DEFAULT 'info',
-                    title TEXT NOT NULL DEFAULT '',
-                    ref TEXT,
-                    data TEXT NOT NULL DEFAULT '{}'
-                )
-            """)
-            connection.execute(
-                "CREATE INDEX IF NOT EXISTS idx_flow_events_exec ON flow_events (execution_id, id)"
-            )
+    def __init__(self, database: Database):
+        self.database = database
 
     def add(
         self,
@@ -61,14 +30,18 @@ class FlowEventStore:
         data: dict[str, Any] | None = None,
         ts: float | None = None,
     ) -> int:
-        payload = json.dumps(data or {}, ensure_ascii=False, default=str)
-        with self._lock, self._connect() as connection:
-            cursor = connection.execute(
+        payload = json.dumps(clean(data or {}), ensure_ascii=False)
+        with self.database.connect() as connection:
+            # Los id deben hacerse visibles en orden: el panel pide «los posteriores al último que
+            # vi» y, con dos procesos escribiendo a la vez, se saltaría el que confirme más tarde.
+            connection.execute("SELECT pg_advisory_xact_lock(%s)", (EVENTS_LOCK,))
+            row = connection.execute(
                 """
                 INSERT INTO flow_events (
                     execution_id, ts, agent_id, parent_agent_id, agent_name,
                     kind, status, title, ref, data
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+                RETURNING id
                 """,
                 (
                     execution_id,
@@ -78,47 +51,41 @@ class FlowEventStore:
                     agent_name,
                     kind,
                     status,
-                    title,
-                    ref,
+                    clean(title),
+                    clean(ref),
                     payload,
                 ),
-            )
-            return int(cursor.lastrowid)
-
-    @staticmethod
-    def _row(row: sqlite3.Row) -> dict[str, Any]:
-        event = dict(row)
-        event["data"] = json.loads(event["data"] or "{}")
-        return event
+            ).fetchone()
+            return int(row["id"])
 
     def for_execution(self, execution_id: str, after_id: int = 0, limit: int = 5000) -> list[dict[str, Any]]:
-        with self._connect() as connection:
+        with self.database.connect() as connection:
             rows = connection.execute(
                 """
                 SELECT * FROM flow_events
-                WHERE execution_id = ? AND id > ?
-                ORDER BY id LIMIT ?
+                WHERE execution_id = %s AND id > %s
+                ORDER BY id LIMIT %s
                 """,
                 (execution_id, after_id, limit),
             ).fetchall()
-        return [self._row(row) for row in rows]
+        return rows
 
     def since(self, after_id: int, limit: int = 1000) -> list[dict[str, Any]]:
-        with self._connect() as connection:
+        with self.database.connect() as connection:
             rows = connection.execute(
-                "SELECT * FROM flow_events WHERE id > ? ORDER BY id LIMIT ?",
+                "SELECT * FROM flow_events WHERE id > %s ORDER BY id LIMIT %s",
                 (after_id, limit),
             ).fetchall()
-        return [self._row(row) for row in rows]
+        return rows
 
     def last_id(self) -> int:
-        with self._connect() as connection:
+        with self.database.connect() as connection:
             row = connection.execute("SELECT COALESCE(MAX(id), 0) AS m FROM flow_events").fetchone()
         return int(row["m"])
 
     def summaries(self) -> dict[str, dict[str, Any]]:
         """Resumen por ejecución: nº de eventos, fallos, agentes, primer y último evento."""
-        with self._connect() as connection:
+        with self.database.connect() as connection:
             rows = connection.execute("""
                 SELECT execution_id,
                        COUNT(*) AS events,
@@ -133,12 +100,12 @@ class FlowEventStore:
                 GROUP BY execution_id
             """).fetchall()
             prompts = connection.execute("""
-                SELECT f.execution_id, json_extract(f.data, '$.prompt') AS prompt
+                SELECT f.execution_id, f.data ->> 'prompt' AS prompt
                 FROM flow_events f
                 JOIN (
                     SELECT execution_id, MIN(id) AS id FROM flow_events
                     WHERE kind = 'run_start' AND parent_agent_id IS NULL
-                      AND COALESCE(json_extract(data, '$.prompt'), '') != ''
+                      AND COALESCE(data ->> 'prompt', '') != ''
                     GROUP BY execution_id
                 ) first ON first.id = f.id
             """).fetchall()

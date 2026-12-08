@@ -3,7 +3,7 @@
     uv run harness-web            # http://127.0.0.1:8765
     uv run harness-web --port 9000 --host 0.0.0.0
 
-La lectura (ejecuciones, eventos, archivos) funciona sin API key: solo lee ``data/harness.db``.
+La lectura (ejecuciones, eventos, archivos) funciona sin API key: solo lee PostgreSQL.
 Enviar tareas carga el agente la primera vez que se usa.
 """
 
@@ -11,6 +11,7 @@ import argparse
 import asyncio
 import json
 import time
+from contextlib import asynccontextmanager
 from pathlib import Path
 
 from starlette.applications import Starlette
@@ -25,23 +26,27 @@ from starlette.routing import Mount, Route
 from starlette.staticfiles import StaticFiles
 
 from harness.adapters.inbound.web import config_api
+from harness.adapters.inbound.web.guard import LocalOnlyGuard
+from harness.adapters.inbound.web.runtime_api import RuntimeApi
 from harness.adapters.inbound.web.session import WebSession
 from harness.config.agent_config import load_config
 from harness.config.settings import GENERATED_PROJECTS_DIR, PROJECT_ROOT
+from harness.execution.runtime import stop_all
+from harness.memory.database import database
 from harness.memory.manager import MemoryManager
 from harness.observability.store import FlowEventStore
 
 # Build de React (frontend/): `cd frontend && npm install && npm run build`.
 FRONTEND_DIST = PROJECT_ROOT / "frontend" / "dist"
-DB_PATH = PROJECT_ROOT / "data" / "harness.db"
 WEB_CONVERSATION = "web"
 IGNORED_DIRS = {".git", ".venv", "node_modules", "__pycache__", ".pytest_cache", "dist", "build", ".next"}
 
-store = FlowEventStore(DB_PATH)
-memory = MemoryManager(DB_PATH)
+store = FlowEventStore(database)
+memory = MemoryManager(database)
 
 
 web = WebSession(memory)
+runtime_api = RuntimeApi(memory, lambda: web.status(WEB_CONVERSATION))
 
 
 def _error(message: str, status: int = 400) -> JSONResponse:
@@ -56,7 +61,7 @@ async def index(request: Request):
             "&amp;&amp; npm run build</code>, o usa <code>npm run dev</code> en desarrollo.</p>",
             status_code=503,
         )
-    return FileResponse(page)
+    return FileResponse(page, headers={"X-Frame-Options": "DENY"})
 
 
 async def overview(request: Request):
@@ -86,7 +91,7 @@ async def overview(request: Request):
             "executions": items,
             "model": load_config().model.model_id,
             "last_event_id": await asyncio.to_thread(store.last_id),
-            "web": web.status(WEB_CONVERSATION),
+            "web": await asyncio.to_thread(web.status, WEB_CONVERSATION),
         }
     )
 
@@ -130,7 +135,8 @@ async def file_content(request: Request):
     if not target.is_relative_to(root) or not target.is_file():
         return _error("Archivo no válido", 404)
     if target.suffix.lower() in {".png", ".jpg", ".jpeg", ".gif", ".webp", ".svg"}:
-        return FileResponse(target)
+        # Un SVG del proyecto abierto como página no debe ejecutar scripts con el origen del panel.
+        return FileResponse(target, headers={"Content-Security-Policy": "sandbox"})
     data = target.read_bytes()[:200_000]
     return JSONResponse({"path": str(target.relative_to(root)), "content": data.decode("utf-8", "replace")})
 
@@ -149,7 +155,7 @@ async def stream(request: Request):
             for event in events:
                 after = event["id"]
                 yield f"event: flow\ndata: {json.dumps(event, ensure_ascii=False)}\n\n"
-            status = web.status(WEB_CONVERSATION)
+            status = await asyncio.to_thread(web.status, WEB_CONVERSATION)
             if status != last_status:
                 last_status = status
                 yield f"event: web\ndata: {json.dumps(status, ensure_ascii=False)}\n\n"
@@ -228,7 +234,16 @@ async def web_status(request: Request):
     return JSONResponse(web.status(WEB_CONVERSATION))
 
 
+@asynccontextmanager
+async def lifespan(app: Starlette):
+    yield
+    await runtime_api.previews.stop_all()
+    # Con SIGTERM el proceso termina sin pasar por atexit.
+    await asyncio.to_thread(stop_all)
+
+
 app = Starlette(
+    lifespan=lifespan,
     routes=[
         Route("/", index),
         Route("/api/overview", overview),
@@ -242,6 +257,7 @@ app = Starlette(
         Route("/api/web/reset", post_reset, methods=["POST"]),
         Route("/api/web/stop", post_stop, methods=["POST"]),
         *config_api.routes,
+        *runtime_api.routes,
         Route("/api/web/project", post_project, methods=["POST"]),
         Mount(
             "/assets",
@@ -261,7 +277,7 @@ def main() -> None:
     args = parser.parse_args()
     GENERATED_PROJECTS_DIR.mkdir(parents=True, exist_ok=True)
     print(f"Factorie-IA · panel en http://{args.host}:{args.port}")
-    uvicorn.run(app, host=args.host, port=args.port, log_level="warning")
+    uvicorn.run(LocalOnlyGuard(app, {args.host}), host=args.host, port=args.port, log_level="warning")
 
 
 if __name__ == "__main__":

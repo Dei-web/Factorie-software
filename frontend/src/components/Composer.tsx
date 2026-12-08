@@ -9,10 +9,11 @@ interface Props {
   selected: ExecutionSummary | null;
   onStatus: (status: WebStatus) => void;
   onGoToWeb: () => void;
+  onNew: () => void;
 }
 
 /** Envía tareas a la conversación "web", responde preguntas, aprueba comandos y detiene tareas. */
-export function Composer({ web, selected, onStatus, onGoToWeb }: Props) {
+export function Composer({ web, selected, onStatus, onGoToWeb, onNew }: Props) {
   const [text, setText] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [sending, setSending] = useState(false);
@@ -149,7 +150,11 @@ export function Composer({ web, selected, onStatus, onGoToWeb }: Props) {
             </button>
             {menu && (
               <div className="menu" role="menu">
-                <button role="menuitem" disabled={busy || sending} onClick={() => void run(api.reset, false)}>
+                <button role="menuitem" disabled={busy || sending} onClick={() => void run(async () => {
+                    const status = await api.reset();
+                    onNew();
+                    return status;
+                  }, false)}>
                   Nueva conversación
                   <small>Empieza de cero en un proyecto nuevo</small>
                 </button>

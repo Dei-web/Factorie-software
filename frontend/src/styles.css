@@ -816,6 +816,26 @@ input[type="range"] { accent-color: var(--accent); width: 100%; }
 
 .graph { overflow-x: auto; overflow-y: hidden; }
 .graph-fit { margin: 0 auto; }
-.composer { z-index: 10; }
+.composer { z-index: 10; margin-top: auto; }
 .kpi-value { white-space: nowrap; }
 .agent-node { overflow: hidden; } .agent-node .node-tools { overflow: hidden; max-height: 54px; }
+
+/* --------------------------------------------------------------- entorno */
+.tabs { overflow-x: auto; scrollbar-width: none; }
+.tab { padding: 14px 7px; white-space: nowrap; }
+.warn-text { color: var(--warn-text); }
+.self-start { align-self: flex-start; }
+.runtime { display: flex; flex-direction: column; gap: 24px; }
+.runtime > section { display: flex; flex-direction: column; gap: 12px; }
+.runtime > section > header { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+.runtime h4 { font-size: 14px; }
+.runtime p { margin: 0; }
+.runtime textarea { resize: vertical; }
+.runtime-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.runtime-port { display: flex; align-items: center; gap: 8px; font-size: 12px; color: var(--muted); }
+.runtime-port .input { width: 84px; }
+.runtime a.btn { text-decoration: none; }
+.runtime-log { margin: 0; max-height: 280px; overflow: auto; background: var(--bg); border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px; white-space: pre-wrap; overflow-wrap: anywhere; color: var(--text-2); }
+.blocked-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
+.blocked-list li { display: flex; align-items: center; gap: 8px; }
+.blocked-list .ellipsis { flex: 1; min-width: 0; }

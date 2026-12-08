@@ -1,13 +1,13 @@
-from pathlib import Path
 from uuid import uuid4
 
+from harness.memory.database import Database
 from harness.memory.memories import ExecutionMemory
 from harness.memory.repository import MemoryRepository
 
 
 class MemoryManager:
-    def __init__(self, database_path: Path):
-        self.repository = MemoryRepository(database_path)
+    def __init__(self, database: Database):
+        self.repository = MemoryRepository(database)
 
     def create_execution(self, project_name: str, workdir: str) -> ExecutionMemory:
 

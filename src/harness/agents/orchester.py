@@ -29,6 +29,7 @@ from strands_harness.tools.subagent import (
 
 from harness.config.agent_config import FactorieConfig, load_config
 from harness.config.models import build_model
+from harness.execution.runtime import DockerRuntime, Runtime
 from harness.mcps.configured import build_mcp_client
 from harness.policies.hooks import PolicyHooks
 from harness.prompts.prompt_agent import AGENT_INSTRUCTIONS
@@ -40,7 +41,6 @@ from harness.prompts.team import (
 from harness.tools.command_tools import make_command_tool
 from harness.tools.screenshot import make_screenshot_tool
 from harness.tools.server_check import make_server_check_tool
-from harness.tools.workdir_sandbox import WorkdirSandbox, clean_env
 
 _BUILTIN_FILE_TOOLS = ("shell", "read", "write", "edit", "web_fetch")
 
@@ -86,27 +86,51 @@ def _plugins(todos: bool) -> list[str]:
     return ["todos", "environment"] if todos else ["environment"]
 
 
+def runtime_note(runtime: Runtime) -> str:
+    """Lo que el agente debe saber del contenedor (vacío en modo local)."""
+    if not isinstance(runtime, DockerRuntime):
+        return ""
+    network = {
+        "open": "Hay acceso a Internet.",
+        "none": "No hay red: no puedes instalar dependencias ni descargar nada.",
+        "controlled": (
+            "Solo hay salida HTTPS a estos dominios: " + ", ".join(runtime.policy.allowed_domains) + ". "
+            "El resto da error 403 o no resuelve: no insistas ni intentes rodearlo; si uno es imprescindible, "
+            "di en tu respuesta cuál falta para que el usuario lo autorice."
+        ),
+    }[runtime.policy.network]
+    return (
+        "\n\n# Entorno de ejecución\n"
+        "- Todo se ejecuta en un contenedor Linux propio del proyecto, con Python 3.12, uv, Node 24, npm, git y "
+        "Chromium (`/usr/bin/chromium`, con `--no-sandbox`). No tienes root ni `apt`: instala dependencias con uv "
+        "o npm.\n"
+        f"- {network}\n"
+        "- Solo persiste con seguridad lo que está en el WORKDIR.\n"
+        "- Un `.venv` o `node_modules` creado fuera del contenedor puede no funcionar: recréalo."
+    )
+
+
 def create_orchestrator(
-    session_manager, workdir: Path, storage=None, hooks=None, config=None, mode=None, single_todos=True
+    session_manager, runtime: Runtime, storage=None, hooks=None, config=None, mode=None, single_todos=True
 ):
     config = config or load_config()
     mode = mode or (config.team.mode if config.team.mode != "auto" else "single")
     # Se reenvían a los subagentes: el panel ve todo el flujo y las políticas les aplican igual.
-    all_hooks = [*(hooks or []), PolicyHooks(config, workdir, run_env=clean_env())]
+    all_hooks = [*(hooks or []), PolicyHooks(config, runtime)]
     command_tools = [
-        make_command_tool(spec, workdir, config.terminal) for spec in config.command_tools if spec.enabled
+        make_command_tool(spec, runtime, config.terminal) for spec in config.command_tools if spec.enabled
     ]
-    mcp_clients = [build_mcp_client(server) for server in config.mcp_servers if server.enabled]
+    mcp_clients = [build_mcp_client(server, runtime) for server in config.mcp_servers if server.enabled]
 
     if mode == "team" and any(s.enabled for s in config.team.specialists.values()):
-        return _create_team(config, session_manager, workdir, storage, all_hooks, command_tools, mcp_clients)
+        return _create_team(config, session_manager, runtime, storage, all_hooks, command_tools, mcp_clients)
     return _create_single(
-        config, session_manager, workdir, storage, all_hooks, command_tools, mcp_clients, single_todos
+        config, session_manager, runtime, storage, all_hooks, command_tools, mcp_clients, single_todos
     )
 
 
 # --------------------------------------------------------------------------- agente único
-def _create_single(config, session_manager, workdir, storage, hooks, command_tools, mcp_clients, todos=True):
+def _create_single(config, session_manager, runtime, storage, hooks, command_tools, mcp_clients, todos=True):
     flags = config.orchestrator.tools
     builtin_tools: dict = {
         "*": False,
@@ -122,21 +146,21 @@ def _create_single(config, session_manager, workdir, storage, hooks, command_too
     if flags.handoff_to_user:
         tools.append(handoff_to_user)
     if flags.screenshot:
-        tools.append(make_screenshot_tool(workdir))
+        tools.append(make_screenshot_tool(runtime))
     if flags.server_check:
-        tools.append(make_server_check_tool(workdir))
+        tools.append(make_server_check_tool(runtime))
     tools += command_tools + mcp_clients
 
     return create_harness(
         name="factorie_agent",
         model=build_model(config.model),
-        instructions=build_instructions(config, workdir),
+        instructions=build_instructions(config, runtime.workdir) + runtime_note(runtime),
         builtin_tools=builtin_tools,
         builtin_plugins=_plugins(todos),
         tools=tools,
         session=session_manager,
         storage=storage,
-        sandbox=WorkdirSandbox(workdir),
+        sandbox=runtime.sandbox,
         hooks=hooks,
         background_tasks=False,
         context_manager=context_manager_option(config),
@@ -148,7 +172,7 @@ def _create_single(config, session_manager, workdir, storage, hooks, command_too
 
 
 # ------------------------------------------------------------------------- modo equipo
-def make_specialist_builder(config: FactorieConfig, workdir: Path, hooks: list, command_tools: list, mcp_clients: list):
+def make_specialist_builder(config: FactorieConfig, runtime: Runtime, hooks: list, command_tools: list, mcp_clients: list):
     """Construye un especialista nuevo para cada delegación (contexto limpio, sin historial)."""
     rules = _active_rules(config)
     enabled = [k for k, s in config.team.specialists.items() if s.enabled]
@@ -162,9 +186,9 @@ def make_specialist_builder(config: FactorieConfig, workdir: Path, hooks: list, 
         if "handoff_to_user" in granted:
             tools.append(handoff_to_user)
         if "screenshot" in granted:
-            tools.append(make_screenshot_tool(workdir))
+            tools.append(make_screenshot_tool(runtime))
         if "server_check" in granted:
-            tools.append(make_server_check_tool(workdir))
+            tools.append(make_server_check_tool(runtime))
         if "command_tools" in granted:
             tools += command_tools
         if "mcp" in granted:
@@ -178,14 +202,15 @@ def make_specialist_builder(config: FactorieConfig, workdir: Path, hooks: list, 
             name=key,
             model=build_model(model_config),
             instructions=build_specialist_prompt(
-                key, specialist.instructions, granted, rules, str(workdir), config.optimization.prompt_style
-            ),
+                key, specialist.instructions, granted, rules, str(runtime.workdir), config.optimization.prompt_style
+            )
+            + runtime_note(runtime),
             # Sin `subagent`: los especialistas no delegan.
             builtin_tools={"*": False, **{name: name in granted for name in _BUILTIN_FILE_TOOLS}},
             # Ya reciben una tarea acotada: la lista de tareas solo si se fuerza en Configuración.
             builtin_plugins=_plugins(config.optimization.todos == "always"),
             tools=tools,
-            sandbox=WorkdirSandbox(workdir),
+            sandbox=runtime.sandbox,
             hooks=hooks,
             background_tasks=False,
             context_manager=context_manager_option(config),
@@ -213,16 +238,17 @@ def make_team_tool(config: FactorieConfig, builder) -> object:
     )
 
 
-def _create_team(config, session_manager, workdir, storage, hooks, command_tools, mcp_clients):
+def _create_team(config, session_manager, runtime, storage, hooks, command_tools, mcp_clients):
     enabled = [k for k, s in config.team.specialists.items() if s.enabled]
-    builder = make_specialist_builder(config, workdir, hooks, command_tools, mcp_clients)
+    builder = make_specialist_builder(config, runtime, hooks, command_tools, mcp_clients)
 
     return create_harness(
         name="orquestador",
         model=build_model(config.model),
         instructions=build_team_orchestrator_prompt(
-            config.team.instructions, enabled, _active_rules(config), str(workdir), config.optimization.prompt_style
-        ),
+            config.team.instructions, enabled, _active_rules(config), str(runtime.workdir), config.optimization.prompt_style
+        )
+        + runtime_note(runtime),
         # El orquestador no escribe código ni ejecuta comandos: solo lee y delega.
         builtin_tools={"*": False, "read": True},
         # El orquestador sí lleva la lista: le sirve para seguir qué agente hace qué.
@@ -230,7 +256,7 @@ def _create_team(config, session_manager, workdir, storage, hooks, command_tools
         tools=[make_team_tool(config, builder), handoff_to_user],
         session=session_manager,
         storage=storage,
-        sandbox=WorkdirSandbox(workdir),
+        sandbox=runtime.sandbox,
         hooks=hooks,
         background_tasks=False,
         context_manager=context_manager_option(config),

@@ -2,19 +2,18 @@
 
 Ejemplo: ``name="lint"``, ``command="uv run ruff check {path}"`` con el parámetro ``path``.
 Los valores se escapan con ``shlex.quote`` antes de sustituirlos, y el comando corre en el
-proyecto con el mismo entorno limpio que ``shell``. Pasa también por la política de terminal.
+proyecto con el mismo entorno que ``shell`` (su contenedor). Pasa también por la política de terminal.
 """
 
 import shlex
 import subprocess
-from pathlib import Path
 from typing import Any
 
 from strands.tools.tools import PythonAgentTool
 
 from harness.config.agent_config import CommandTool, TerminalPolicy
+from harness.execution.runtime import Runtime
 from harness.policies.hooks import evaluate_command
-from harness.tools.workdir_sandbox import clean_env
 
 
 def render_command(template: str, values: dict[str, Any]) -> str:
@@ -26,7 +25,7 @@ def render_command(template: str, values: dict[str, Any]) -> str:
     return rendered
 
 
-def make_command_tool(spec: CommandTool, workdir: Path, policy: TerminalPolicy) -> PythonAgentTool:
+def make_command_tool(spec: CommandTool, runtime: Runtime, policy: TerminalPolicy) -> PythonAgentTool:
     properties = {p.name: {"type": p.type, "description": p.description or p.name} for p in spec.params}
     tool_spec = {
         "name": spec.name,
@@ -51,15 +50,7 @@ def make_command_tool(spec: CommandTool, workdir: Path, policy: TerminalPolicy) 
                 "content": [{"text": f"Comando bloqueado por la política de terminal: {command}"}],
             }
         try:
-            completed = subprocess.run(
-                command,
-                shell=True,
-                cwd=workdir,
-                env=clean_env(),
-                capture_output=True,
-                text=True,
-                timeout=spec.timeout,
-            )
+            completed = runtime.run(command, timeout=spec.timeout)
         except subprocess.TimeoutExpired:
             return {
                 "toolUseId": tool_use["toolUseId"],

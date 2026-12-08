@@ -1,0 +1,25 @@
+# PostgreSQL del harness (ejecuciones, conversaciones y eventos). Ver docs/base-de-datos.md.
+# Solo escucha en 127.0.0.1: ni la red local ni los contenedores de los proyectos llegan a él.
+name: factorie
+
+services:
+  db:
+    image: postgres:18
+    container_name: factorie_db
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: factorie
+      POSTGRES_PASSWORD: factorie
+      POSTGRES_DB: factorie
+    ports:
+      - "127.0.0.1:5437:5432"
+    volumes:
+      - factorie_pgdata:/var/lib/postgresql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U factorie -d factorie"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+
+volumes:
+  factorie_pgdata:

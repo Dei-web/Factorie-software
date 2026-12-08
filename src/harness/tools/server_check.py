@@ -1,32 +1,12 @@
-import os
-import signal
-import subprocess
 import tempfile
 import time
-import urllib.error
-import urllib.request
-from pathlib import Path
 
 from strands import tool
 
-from harness.tools.workdir_sandbox import clean_env
-
-_MAX_BODY = 1500
+from harness.execution.runtime import Runtime
 
 
-def _fetch(url: str, timeout: float = 5.0) -> tuple[int | None, str]:
-    try:
-        with urllib.request.urlopen(url, timeout=timeout) as resp:  # noqa: S310 (solo localhost)
-            return resp.status, resp.read(_MAX_BODY).decode("utf-8", "replace")
-    except urllib.error.HTTPError as err:
-        return err.code, err.read(_MAX_BODY).decode("utf-8", "replace")
-    except Exception as err:  # conexión rechazada, timeout, etc.
-        return None, f"{type(err).__name__}: {err}"
-
-
-def make_server_check_tool(workdir: Path):
-    workdir = Path(workdir).resolve()
-
+def make_server_check_tool(runtime: Runtime):
     @tool
     def server_check(command: str, port: int, paths: list[str] | None = None, startup_timeout: int = 30) -> str:
         """Arranca un servidor, espera a que responda, hace peticiones GET y SIEMPRE lo detiene.
@@ -46,20 +26,12 @@ def make_server_check_tool(workdir: Path):
         startup_timeout = max(3, min(startup_timeout, 120))
         base = f"http://127.0.0.1:{port}"
 
-        status, _ = _fetch(base + "/", timeout=1)
+        status, _ = runtime.fetch(base + "/", timeout=1)
         if status is not None:
             return f"El puerto {port} ya está en uso por otro proceso. Usa otro puerto."
 
         with tempfile.TemporaryFile() as log:
-            proc = subprocess.Popen(
-                ["sh", "-c", command],
-                cwd=workdir,
-                env=clean_env(),
-                stdout=log,
-                stderr=subprocess.STDOUT,
-                stdin=subprocess.DEVNULL,
-                start_new_session=True,  # grupo propio: se mata el árbol completo
-            )
+            proc = runtime.start_server(command, log)
             lines: list[str] = []
             try:
                 ready = False
@@ -67,7 +39,7 @@ def make_server_check_tool(workdir: Path):
                 while time.monotonic() < deadline:
                     if proc.poll() is not None:
                         break
-                    code, _ = _fetch(base + "/", timeout=1)
+                    code, _ = runtime.fetch(base + "/", timeout=1)
                     if code is not None:
                         ready = True
                         break
@@ -76,21 +48,14 @@ def make_server_check_tool(workdir: Path):
                 if ready:
                     lines.append(f"Servidor arriba en {base}.")
                     for path in paths:
-                        code, body = _fetch(base + (path if path.startswith("/") else "/" + path))
+                        code, body = runtime.fetch(base + (path if path.startswith("/") else "/" + path))
                         lines.append(f"\nGET {path} -> {code}\n{body}")
                 elif proc.poll() is not None:
                     lines.append(f"El servidor terminó antes de responder (código {proc.returncode}).")
                 else:
                     lines.append(f"El servidor no respondió en {startup_timeout}s.")
             finally:
-                try:
-                    os.killpg(proc.pid, signal.SIGTERM)
-                    proc.wait(timeout=5)
-                except ProcessLookupError:
-                    pass
-                except subprocess.TimeoutExpired:
-                    os.killpg(proc.pid, signal.SIGKILL)
-                    proc.wait()
+                proc.stop()
 
             log.seek(0)
             output = log.read().decode("utf-8", "replace")[-3000:]

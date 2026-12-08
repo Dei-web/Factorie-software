@@ -11,7 +11,7 @@ _HARNESS_VENV = Path(sys.prefix).resolve()
 
 # Variables del entorno del harness que no deben filtrarse a los proyectos generados:
 # harían que `uv run --active`, `pip`, `python` o `pytest` usen el venv del harness.
-_LEAKY_VARS = ("VIRTUAL_ENV", "VIRTUAL_ENV_PROMPT", "UV_PROJECT_ENVIRONMENT", "PYTHONHOME", "CONDA_PREFIX")
+_LEAKY_VARS = ("VIRTUAL_ENV", "VIRTUAL_ENV_PROMPT", "UV_PROJECT_ENVIRONMENT", "PYTHONHOME", "CONDA_PREFIX", "HARNESS_DATABASE_URL")
 
 
 def project_path() -> str:
