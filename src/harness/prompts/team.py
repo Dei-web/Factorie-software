@@ -83,7 +83,9 @@ Especialistas disponibles ahora mismo (solo estos; si falta uno, no lo inventes)
   está vacío, no insistas: es nuevo y hay que empezar delegando.
 - Lleva el estado del trabajo con `todo_write` (tareas, agente asignado, estado).
 - Lanza varios especialistas en paralelo solo si no tocan los mismos archivos.
-- Si un especialista te devuelve preguntas para el usuario, házselas con `handoff_to_user`.
+- Si necesitas una respuesta del usuario (tuya o de un especialista), llama a `handoff_to_user` con
+  todas las preguntas en `message`. NUNCA las escribas en tu respuesta final: eso termina la tarea
+  en vez de pausarla. Lo que no sea imprescindible, decídelo tú con un valor razonable y sigue.
 - Responde al usuario en su idioma (normalmente español), breve y con el estado real.
 """
 

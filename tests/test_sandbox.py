@@ -191,21 +191,23 @@ def test_docker_failure_never_falls_back_to_local(monkeypatch):
 
 @pytest.mark.parametrize("mode", ["single", "team"])
 def test_agents_share_the_sandbox(project, monkeypatch, mode):
+    from strands.handlers.callback_handler import null_callback_handler
     from strands_harness.tools.subagent import AgentSpec
 
     from harness.agents import orchester
 
     monkeypatch.setenv("NVIDIA_API_KEY", "x")
     config = FactorieConfig()
-    agent = orchester.create_orchestrator(None, project, config=config, mode=mode)
+    agent = orchester.create_orchestrator(None, project, config=config, mode=mode, print_output=False)
     agents = [agent]
     if mode == "team":
-        builder = orchester.make_specialist_builder(config, project, [], [], [])
+        builder = orchester.make_specialist_builder(config, project, [], [], [], print_output=False)
         spec = AgentSpec.__new__(AgentSpec)
         object.__setattr__(spec, "agent_type", "coding_agent")
         agents.append(builder(spec))
     for item in agents:
         assert item.sandbox is project.sandbox
+        assert item.callback_handler is null_callback_handler
     assert {"shell", "server_check", "screenshot"} <= set(agents[-1].tool_names)
 
 

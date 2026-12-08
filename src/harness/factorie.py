@@ -104,6 +104,7 @@ def create_application(
     conversation_key: str,
     description: str = "",
     project_name: str | None = None,
+    print_output: bool = True,
 ) -> Application:
     """Crea (o retoma) el agente de una conversación.
 
@@ -149,6 +150,7 @@ def create_application(
         hooks=[tracer, budget],
         config=config,
         mode=mode,
+        print_output=print_output,
         single_todos=use_single_todos(config, execution.mode_score),
     )
 

@@ -31,6 +31,7 @@ from harness.adapters.inbound.web.runtime_api import RuntimeApi
 from harness.adapters.inbound.web.session import WebSession
 from harness.config.agent_config import load_config
 from harness.config.settings import GENERATED_PROJECTS_DIR, PROJECT_ROOT
+from harness.domain.questions import asks_user
 from harness.execution.runtime import stop_all
 from harness.memory.database import database
 from harness.memory.manager import MemoryManager
@@ -70,6 +71,11 @@ async def overview(request: Request):
     items = []
     for execution in executions:
         summary = summaries.get(execution["execution_id"], {})
+        state = summary.get("state", "idle" if not summary else "done")
+        # Terminó preguntando en el texto. Solo cuenta si la conversación sigue abierta.
+        question = None
+        if state == "done" and execution["conversation_key"] and asks_user(summary.get("response")):
+            state, question = "waiting", summary["response"]
         items.append(
             {
                 **execution,
@@ -82,7 +88,8 @@ async def overview(request: Request):
                 "title": summary.get("title"),
                 "first_ts": summary.get("first_ts"),
                 "last_ts": summary.get("last_ts"),
-                "state": summary.get("state", "idle" if not summary else "done"),
+                "state": state,
+                "question": question,
             }
         )
     items.sort(key=lambda item: item["last_ts"] or 0, reverse=True)

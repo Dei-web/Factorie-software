@@ -199,3 +199,44 @@ def test_blocked_domains_and_policy_change(panel):
     assert client.post(f"{url}/run", json={"command": "touch /tmp/x", "port": 1}).status_code == 409
     config.sandbox.mode, config.sandbox.memory = "docker", "4g"
     agent_config.save_config(config)
+
+
+# ---------------------------------------------------------------------------- preguntas
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("1. **Broker:** ¿Kafka o RabbitMQ?\n\nResponde con las opciones elegidas.", True),
+        ("**¿Sigo?**", True),
+        ("Which database?", True),
+        ("Listo: 12 tests en verde.", False),
+        ("Prueba `GET /items?` o https://x.com/a?b=1 y https://x.com/?", False),
+        ("```js\nconst x = a ? b : c;\n```\nHecho.", False),
+        ("", False),
+        (None, False),
+    ],
+)
+def test_asks_user(text, expected):
+    from harness.domain.questions import asks_user
+
+    assert asks_user(text) is expected
+
+
+def test_overview_shows_questions_left_in_the_final_answer(monkeypatch):
+    from harness.adapters.inbound.web import server
+
+    def execution(name, key):
+        return {"execution_id": name, "project_name": name, "workdir": "/x", "updated_at": "", "conversation_key": key}
+
+    summary = {"events": 2, "last_ts": 1.0, "state": "done", "response": "¿Kafka o RabbitMQ?"}
+    monkeypatch.setattr(server, "store", SimpleNamespace(
+        summaries=lambda: {"abierta": summary, "vieja": summary, "lista": {**summary, "response": "Hecho."}},
+        last_id=lambda: 0,
+    ))
+    monkeypatch.setattr(server, "memory", SimpleNamespace(
+        list_executions=lambda: [execution("abierta", "web"), execution("vieja", None), execution("lista", "cli")]
+    ))
+    monkeypatch.setattr(server.web, "status", lambda key: {})
+    items = {e["execution_id"]: e for e in TestClient(server.app).get("/api/overview").json()["executions"]}
+    assert (items["abierta"]["state"], items["abierta"]["question"]) == ("waiting", "¿Kafka o RabbitMQ?")
+    for name in ("vieja", "lista"):
+        assert (items[name]["state"], items[name]["question"]) == ("done", None)

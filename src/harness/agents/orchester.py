@@ -81,6 +81,11 @@ def context_manager_option(config: FactorieConfig):
     return "auto"
 
 
+def _output_options(print_output: bool) -> dict:
+    # Por defecto Strands imprime en la terminal todo lo que dice el agente; en el panel sobra.
+    return {} if print_output else {"callback_handler": None}
+
+
 def _plugins(todos: bool) -> list[str]:
     # "environment" da al agente el contexto del sistema; "todos" añade `todo_write`.
     return ["todos", "environment"] if todos else ["environment"]
@@ -111,7 +116,8 @@ def runtime_note(runtime: Runtime) -> str:
 
 
 def create_orchestrator(
-    session_manager, runtime: Runtime, storage=None, hooks=None, config=None, mode=None, single_todos=True
+    session_manager, runtime: Runtime, storage=None, hooks=None, config=None, mode=None, single_todos=True,
+    print_output=True,
 ):
     config = config or load_config()
     mode = mode or (config.team.mode if config.team.mode != "auto" else "single")
@@ -123,14 +129,18 @@ def create_orchestrator(
     mcp_clients = [build_mcp_client(server, runtime) for server in config.mcp_servers if server.enabled]
 
     if mode == "team" and any(s.enabled for s in config.team.specialists.values()):
-        return _create_team(config, session_manager, runtime, storage, all_hooks, command_tools, mcp_clients)
+        return _create_team(
+            config, session_manager, runtime, storage, all_hooks, command_tools, mcp_clients, print_output
+        )
     return _create_single(
-        config, session_manager, runtime, storage, all_hooks, command_tools, mcp_clients, single_todos
+        config, session_manager, runtime, storage, all_hooks, command_tools, mcp_clients, single_todos, print_output
     )
 
 
 # --------------------------------------------------------------------------- agente único
-def _create_single(config, session_manager, runtime, storage, hooks, command_tools, mcp_clients, todos=True):
+def _create_single(
+    config, session_manager, runtime, storage, hooks, command_tools, mcp_clients, todos=True, print_output=True
+):
     flags = config.orchestrator.tools
     builtin_tools: dict = {
         "*": False,
@@ -153,6 +163,7 @@ def _create_single(config, session_manager, runtime, storage, hooks, command_too
 
     return create_harness(
         name="factorie_agent",
+        **_output_options(print_output),
         model=build_model(config.model),
         instructions=build_instructions(config, runtime.workdir) + runtime_note(runtime),
         builtin_tools=builtin_tools,
@@ -172,7 +183,14 @@ def _create_single(config, session_manager, runtime, storage, hooks, command_too
 
 
 # ------------------------------------------------------------------------- modo equipo
-def make_specialist_builder(config: FactorieConfig, runtime: Runtime, hooks: list, command_tools: list, mcp_clients: list):
+def make_specialist_builder(
+    config: FactorieConfig,
+    runtime: Runtime,
+    hooks: list,
+    command_tools: list,
+    mcp_clients: list,
+    print_output: bool = True,
+):
     """Construye un especialista nuevo para cada delegación (contexto limpio, sin historial)."""
     rules = _active_rules(config)
     enabled = [k for k, s in config.team.specialists.items() if s.enabled]
@@ -200,6 +218,7 @@ def make_specialist_builder(config: FactorieConfig, runtime: Runtime, hooks: lis
 
         return create_harness(
             name=key,
+            **_output_options(print_output),
             model=build_model(model_config),
             instructions=build_specialist_prompt(
                 key, specialist.instructions, granted, rules, str(runtime.workdir), config.optimization.prompt_style
@@ -238,12 +257,15 @@ def make_team_tool(config: FactorieConfig, builder) -> object:
     )
 
 
-def _create_team(config, session_manager, runtime, storage, hooks, command_tools, mcp_clients):
+def _create_team(
+    config, session_manager, runtime, storage, hooks, command_tools, mcp_clients, print_output=True
+):
     enabled = [k for k, s in config.team.specialists.items() if s.enabled]
-    builder = make_specialist_builder(config, runtime, hooks, command_tools, mcp_clients)
+    builder = make_specialist_builder(config, runtime, hooks, command_tools, mcp_clients, print_output)
 
     return create_harness(
         name="orquestador",
+        **_output_options(print_output),
         model=build_model(config.model),
         instructions=build_team_orchestrator_prompt(
             config.team.instructions, enabled, _active_rules(config), str(runtime.workdir), config.optimization.prompt_style

@@ -13,7 +13,9 @@ class SubmitTask:
     mensajes y entre reinicios del proceso, hasta que se llama a :meth:`reset`.
     """
 
-    def __init__(self):
+    def __init__(self, print_output: bool = True):
+        # Si el agente escribe en la terminal lo que va diciendo (útil solo en la CLI).
+        self.print_output = print_output
         # conversation_key -> proyecto fijado con /proyecto para la próxima conversación.
         self.pinned_projects = {}
         # conversation_key -> {"agent", "execution", ...} (caché en proceso).
@@ -51,6 +53,7 @@ class SubmitTask:
                 conversation_key=conversation_key,
                 description=description,
                 project_name=self.pinned_projects.pop(conversation_key, None),
+                print_output=self.print_output,
             )
             conversation = {
                 "agent": app.agent,

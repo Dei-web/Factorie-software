@@ -110,7 +110,7 @@ class FlowEventStore:
                 ) first ON first.id = f.id
             """).fetchall()
             last_kinds = connection.execute("""
-                SELECT f.execution_id, f.kind, f.status
+                SELECT f.execution_id, f.kind, f.status, f.data ->> 'response' AS response
                 FROM flow_events f
                 JOIN (
                     SELECT execution_id, MAX(id) AS id FROM flow_events
@@ -131,5 +131,7 @@ class FlowEventStore:
                 "run_start": "running",
                 "handoff": "waiting",
             }.get(row["kind"], "error" if row["status"] == "error" else "done")
-            result.setdefault(row["execution_id"], {})["state"] = state
+            summary = result.setdefault(row["execution_id"], {})
+            summary["state"] = state
+            summary["response"] = row["response"] if row["kind"] == "run_end" else None
         return result

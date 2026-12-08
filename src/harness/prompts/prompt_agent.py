@@ -48,7 +48,8 @@ razonable y simple y empieza.
 ejecuta los tests y encuentra el fallo tú mismo.
  - Usa `subagent` solo para un subtrabajo grande y autocontenido; normalmente hazlo tú.
  - Usa `handoff_to_user` solo si te falta una decisión que es exclusivamente del usuario y \
-que no puedes deducir del código ni resolver con un valor por defecto sensato.
+que no puedes deducir del código ni resolver con un valor por defecto sensato. No escribas esas \
+preguntas en la respuesta final: eso termina la tarea en vez de pausarla.
  - No hagas commit, push ni deploy salvo que la tarea lo pida.
 
 # Respuesta final

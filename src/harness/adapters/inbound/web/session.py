@@ -19,7 +19,7 @@ class WebSession:
         if self._service is None:
             from harness.aplication.services.submit_task import SubmitTask
 
-            self._service = SubmitTask()
+            self._service = SubmitTask(print_output=False)
         return self._service
 
     # ---------------------------------------------------------------- estado

@@ -46,6 +46,8 @@ export interface ExecutionSummary {
   first_ts: number | null;
   last_ts: number | null;
   state: ExecutionState;
+  // Terminó preguntando algo en el texto de su respuesta (sin pausar la tarea).
+  question: string | null;
 }
 
 export interface PendingInterrupt {

@@ -2,18 +2,21 @@ import { useEffect, useRef, useState } from "react";
 import { api } from "../api";
 import { CodeView } from "../code/CodeView";
 import { short } from "../format";
+import { Markdown } from "./Markdown";
 import type { ExecutionSummary, PendingInterrupt, WebStatus } from "../types";
 
 interface Props {
   web: WebStatus | null;
   selected: ExecutionSummary | null;
+  /** Pregunta que el agente dejó en su respuesta final: se contesta con un mensaje normal. */
+  openQuestion: string | null;
   onStatus: (status: WebStatus) => void;
   onGoToWeb: () => void;
   onNew: () => void;
 }
 
 /** Envía tareas a la conversación "web", responde preguntas, aprueba comandos y detiene tareas. */
-export function Composer({ web, selected, onStatus, onGoToWeb, onNew }: Props) {
+export function Composer({ web, selected, openQuestion, onStatus, onGoToWeb, onNew }: Props) {
   const [text, setText] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [sending, setSending] = useState(false);
@@ -25,6 +28,8 @@ export function Composer({ web, selected, onStatus, onGoToWeb, onNew }: Props) {
   const question = current?.kind === "question" ? current : undefined;
   const approval = current?.kind === "approval" ? current : undefined;
   const busy = !!web?.busy;
+  // Un mensaje del agente pausado tiene prioridad; mientras trabaja, la pregunta ya está contestada.
+  const asking = question?.message ?? (!current && !busy && openQuestion ? web?.last_response || openQuestion : null);
 
   useEffect(() => {
     if (!menu) return;
@@ -59,7 +64,7 @@ export function Composer({ web, selected, onStatus, onGoToWeb, onNew }: Props) {
     approval && void run(() => api.reply({ interrupt_id: approval.id, approved, always }), false);
 
   return (
-    <section className={`composer ${current ? "has-pending" : ""}`}>
+    <section className={`composer ${current || asking ? "has-pending" : ""}`}>
       <div className="composer-status">
         {busy && <span className="status-icon dot dot-running" aria-hidden />}
         <span>
@@ -76,10 +81,10 @@ export function Composer({ web, selected, onStatus, onGoToWeb, onNew }: Props) {
         )}
       </div>
 
-      {question && (
+      {asking && (
         <div className="pending">
           <span className="pending-tag">El agente pregunta</span>
-          <p>{question.message}</p>
+          <div className="pending-body" tabIndex={0}><Markdown text={asking} /></div>
         </div>
       )}
 
@@ -117,12 +122,12 @@ export function Composer({ web, selected, onStatus, onGoToWeb, onNew }: Props) {
           }}
         >
           <label className="composer-input">
-            <span className="sr-only">{question ? "Respuesta" : "Nueva tarea"}</span>
+            <span className="sr-only">{asking ? "Respuesta" : "Nueva tarea"}</span>
             <textarea
-              rows={1}
+              rows={asking ? 3 : 1}
               value={text}
               disabled={busy}
-              placeholder={question ? "Responde al agente…  (Ctrl+Enter)" : "Describe una tarea para Factorie-IA…  (Ctrl+Enter)"}
+              placeholder={asking ? "Responde al agente…  (Ctrl+Enter)" : "Describe una tarea para Factorie-IA…  (Ctrl+Enter)"}
               onChange={(e) => setText(e.target.value)}
               onKeyDown={(e) => {
                 if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) submit();
@@ -135,7 +140,7 @@ export function Composer({ web, selected, onStatus, onGoToWeb, onNew }: Props) {
             </button>
           ) : (
             <button type="submit" className="btn primary tall" disabled={sending || !text.trim()}>
-              {question ? "Responder" : "Enviar"}
+              {asking ? "Responder" : "Enviar"}
             </button>
           )}
           <div className="menu-wrap" ref={menuRef}>

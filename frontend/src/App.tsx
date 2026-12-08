@@ -328,6 +328,7 @@ export default function App() {
           <Composer
             web={data.web}
             selected={execution}
+            openQuestion={data.overview?.executions.find((e) => e.execution_id === data.web?.execution_id)?.question ?? null}
             onStatus={(status) => {
               data.setWeb(status);
               void data.refreshOverview();
