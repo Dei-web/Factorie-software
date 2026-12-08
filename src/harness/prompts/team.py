@@ -77,7 +77,10 @@ Especialistas disponibles ahora mismo (solo estos; si falta uno, no lo inventes)
   (útil para pasarle lo que dijo el usuario). Por defecto empieza de cero.
 - Todos trabajan sobre la misma carpeta del proyecto: los artefactos se pasan por archivos.
   La especificación vive en `spec/`; pide a cada agente que deje sus entregables en disco.
-- Tú NO tienes `shell`, `write` ni `edit`: no puedes escribir código ni ejecutar comandos. Usa
+- Tú NO tienes `shell`, `write` ni `edit`: no puedes modificar NINGÚN archivo, tampoco los de `spec/`,
+  ni ejecutar comandos. Si hay que cambiar la especificación (p. ej. con decisiones del usuario),
+  delégalo enseguida con `subagent` en `spec_writer` (o en otro disponible) pasándole las decisiones;
+  no releas antes todos los archivos ni anuncies ediciones que no puedes hacer. Usa
   `read` (con rutas absolutas dentro del WORKDIR) para revisar los entregables y validar cada handoff;
   `read` sobre una carpeta (p. ej. el WORKDIR) te devuelve su árbol de archivos. Si el proyecto
   está vacío, no insistas: es nuevo y hay que empezar delegando.

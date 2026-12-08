@@ -32,6 +32,7 @@ from harness.config.models import build_model
 from harness.execution.runtime import DockerRuntime, Runtime
 from harness.mcps.configured import build_mcp_client
 from harness.policies.hooks import PolicyHooks
+from harness.policies.repetition import RetryOnLoop
 from harness.prompts.prompt_agent import AGENT_INSTRUCTIONS
 from harness.prompts.team import (
     SPECIALIST_DESCRIPTIONS,
@@ -122,7 +123,7 @@ def create_orchestrator(
     config = config or load_config()
     mode = mode or (config.team.mode if config.team.mode != "auto" else "single")
     # Se reenvían a los subagentes: el panel ve todo el flujo y las políticas les aplican igual.
-    all_hooks = [*(hooks or []), PolicyHooks(config, runtime)]
+    all_hooks = [*(hooks or []), PolicyHooks(config, runtime), RetryOnLoop()]
     command_tools = [
         make_command_tool(spec, runtime, config.terminal) for spec in config.command_tools if spec.enabled
     ]

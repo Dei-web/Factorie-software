@@ -186,9 +186,15 @@ def test_busy_agent_and_bad_input_are_rejected(panel):
 
 def test_blocked_domains_and_policy_change(panel):
     client, url = panel.client, panel.url
+
+    def blocked():
+        return {b["domain"]: b["count"] for b in client.get(url).json()["blocked"]}.get("example.com", 0)
+
+    # El proxy se comparte con los proyectos en marcha: el contador puede no empezar en cero.
+    before = blocked()
     client.post(f"{url}/run", json={"command": "curl -s https://example.com; curl -s https://example.com", "port": 8000})
     wait_for(panel, "exited")
-    assert {"domain": "example.com", "count": 2} in client.get(url).json()["blocked"]
+    assert blocked() == before + 2
     config = agent_config.load_config()
     config.sandbox.memory = "1g"
     agent_config.save_config(config)
