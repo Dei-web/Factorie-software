@@ -37,6 +37,7 @@ el HTML "parsea" NO es verificar una interfaz.
 
 # Comandos y servidores
  - Para comprobar que un servidor arranca y responde usa `server_check`. Nunca lances procesos en segundo plano con `&` desde `shell`: quedan colgados.
+ - Antes de dar por terminado un cambio de código pasa `verify_project`: instala en limpio, ejecuta las pruebas y arranca las aplicaciones. El harness lo repetirá por su cuenta y te devolverá lo que falle.
  - Cada proyecto tiene su propio entorno: en Python usa `uv` dentro del proyecto (`uv add`, `uv run pytest`). No uses `--active` ni instales nada fuera del proyecto.
 
 # Criterios

@@ -14,6 +14,7 @@ Tipos de evento (``kind``):
   exception                excepción no controlada que rompió la petición
   routing                  modo elegido para la conversación (agente único / equipo) y por qué
   budget                   se agotó el presupuesto de tokens de la petición
+  verification             el harness comprobó el proyecto (instalar, probar, arrancar)
 """
 
 import threading
@@ -432,6 +433,18 @@ class FlowTracer(HookProvider):
             title="Presupuesto de tokens agotado",
             data={"spent": spent, "budget": budget},
         )
+
+    def record_verification(self, status: str, title: str, data: dict) -> None:
+        info = _AgentInfo(ROOT_AGENT_ID, "Orquestador", None, None)
+        # Sin recortar la respuesta: es la que muestra el panel.
+        checks = [{**c, "detail": c["detail"][-MAX_TEXT:]} for c in data.get("checks", [])]
+        self._emit(info, "verification", status=status, title=title, data={**data, "checks": checks})
+
+    def last_verification(self) -> dict[str, Any] | None:
+        try:
+            return self.store.last_of_kind(self.execution_id, "verification")
+        except Exception:
+            return None
 
     def record_failure(self, error: BaseException) -> None:
         """Error que rompió la petición completa (excepción no controlada)."""

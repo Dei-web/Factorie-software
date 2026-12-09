@@ -78,6 +78,13 @@ class FlowEventStore:
             ).fetchall()
         return rows
 
+    def last_of_kind(self, execution_id: str, kind: str) -> dict[str, Any] | None:
+        with self.database.connect() as connection:
+            return connection.execute(
+                "SELECT * FROM flow_events WHERE execution_id = %s AND kind = %s ORDER BY id DESC LIMIT 1",
+                (execution_id, kind),
+            ).fetchone()
+
     def last_id(self) -> int:
         with self.database.connect() as connection:
             row = connection.execute("SELECT COALESCE(MAX(id), 0) AS m FROM flow_events").fetchone()
@@ -114,7 +121,7 @@ class FlowEventStore:
                 FROM flow_events f
                 JOIN (
                     SELECT execution_id, MAX(id) AS id FROM flow_events
-                    WHERE kind IN ('run_start', 'run_end', 'handoff')
+                    WHERE kind IN ('run_start', 'run_end', 'handoff', 'verification')
                     GROUP BY execution_id
                 ) last ON last.id = f.id
             """).fetchall()
@@ -130,8 +137,8 @@ class FlowEventStore:
             state = {
                 "run_start": "running",
                 "handoff": "waiting",
-            }.get(row["kind"], "error" if row["status"] == "error" else "done")
+            }.get(row["kind"], {"error": "error", "running": "running"}.get(row["status"], "done"))
             summary = result.setdefault(row["execution_id"], {})
             summary["state"] = state
-            summary["response"] = row["response"] if row["kind"] == "run_end" else None
+            summary["response"] = row["response"] if row["kind"] in {"run_end", "verification"} else None
         return result

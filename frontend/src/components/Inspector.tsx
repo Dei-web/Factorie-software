@@ -93,7 +93,10 @@ function Detail({
   onSelect: (selection: Selection | null) => void;
 }) {
   if (!selection) {
-    const lastEnd = [...model.events].reverse().find((e) => e.kind === "run_end" && !e.parent_agent_id);
+    // La verificación del harness, si la hubo, lleva la respuesta definitiva con su veredicto.
+    const lastEnd = [...model.events].reverse().find(
+      (e) => !e.parent_agent_id && (e.kind === "run_end" || (e.kind === "verification" && e.data.response)),
+    );
     const response = String(lastEnd?.data.response || lastEnd?.data.error || "");
     const id = execution?.execution_id ?? "";
     const folder = execution?.workdir ?? "";

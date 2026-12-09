@@ -27,6 +27,7 @@ const ICON: Record<string, string> = {
   exception: "!",
   routing: "⇄",
   budget: "$",
+  verification: "✓",
 };
 
 function matches(event: FlowEvent, filter: EventFilter) {
@@ -40,7 +41,7 @@ function matches(event: FlowEvent, filter: EventFilter) {
     case "model":
       return event.kind === "model";
     case "flow":
-      return ["run_start", "run_end", "handoff", "agent_start", "agent_end", "exception", "routing", "budget"].includes(event.kind);
+      return ["run_start", "run_end", "handoff", "agent_start", "agent_end", "exception", "routing", "budget", "verification"].includes(event.kind);
     default:
       return true;
   }
@@ -72,6 +73,8 @@ function summary(event: FlowEvent): string {
       return short(`${d.reason}${d.signals?.length ? " · " + d.signals.join(", ") : ""}`, 160);
     case "budget":
       return `${Number(d.spent).toLocaleString("es")} de ${Number(d.budget).toLocaleString("es")} tokens`;
+    case "verification":
+      return short((d.checks ?? []).filter((c: { status: string }) => c.status === "fail").map((c: { name: string }) => c.name).join(" · "), 160);
   }
   return "";
 }

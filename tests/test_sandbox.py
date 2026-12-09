@@ -301,3 +301,26 @@ def test_preview_bridge(project):
         assert all(body == b"hola" * 50_000 for body in asyncio.run(scenario()))
     finally:
         process.stop()
+
+
+def test_verification_uses_a_real_postgres(make):
+    from harness.verification.verifier import Verifier
+
+    project = make("verificado")
+    (project.workdir / "compose.yml").write_text(
+        "services:\n"
+        "  db: {image: 'postgres:16', environment: {POSTGRES_USER: shop, POSTGRES_DB: tienda}}\n"
+        "  cache: {image: 'redis:7'}\n"
+    )
+    verifier = Verifier(project)
+    verifier.deadline = time.monotonic() + 120
+    from harness.verification.compose import load_stacks
+    from harness.verification.files import walk
+
+    stacks = load_stacks(verifier.root, walk(verifier.root), verifier.report)
+    assert verifier._start_backends(stacks, []) == {"postgres": "127.0.0.1", "redis": "127.0.0.1"}
+    sql = "psql -h 127.0.0.1 -U shop tienda -Atc"
+    assert sh(project, f"{sql} 'create table t(x int)'").returncode == 0
+    # Cada verificación empieza con la base vacía.
+    verifier._start_backends(stacks, [])
+    assert sh(project, f"{sql} \"select count(*) from pg_tables where tablename='t'\"").stdout.strip() == "0"

@@ -6,7 +6,7 @@ FROM ghcr.io/astral-sh/uv:latest AS uv
 FROM python:3.12-slim
 RUN apt-get update \
     && apt-get install -y --no-install-recommends \
-        build-essential ca-certificates curl git jq procps ripgrep socat sqlite3 unzip \
+        build-essential ca-certificates curl git jq postgresql procps redis-server ripgrep socat sqlite3 unzip \
         chromium fonts-liberation fonts-noto-color-emoji \
     && rm -rf /var/lib/apt/lists/*
 
@@ -24,8 +24,9 @@ RUN groupadd -o -g "$HOST_GID" sandbox \
     && install -d -o "$HOST_UID" -g "$HOST_GID" /run/factorie
 
 COPY entrypoint.sh /usr/local/bin/factorie-entrypoint
+COPY factorie-postgres.sh /usr/local/bin/factorie-postgres
 COPY proxy.py /opt/factorie/proxy.py
-RUN chmod 755 /usr/local/bin/factorie-entrypoint && chmod 644 /opt/factorie/proxy.py
+RUN chmod 755 /usr/local/bin/factorie-entrypoint /usr/local/bin/factorie-postgres && chmod 644 /opt/factorie/proxy.py
 
 ENV HOME=/home/sandbox \
     PATH=/home/sandbox/.local/bin:/home/sandbox/.npm-global/bin:/usr/local/bin:/usr/bin:/bin \

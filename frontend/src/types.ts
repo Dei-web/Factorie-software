@@ -12,7 +12,8 @@ export type EventKind =
   | "tool_end"
   | "exception"
   | "routing"
-  | "budget";
+  | "budget"
+  | "verification";
 
 export interface FlowEvent {
   id: number;
@@ -229,6 +230,7 @@ export interface FactorieConfig {
     token_budget: number;
     todos: "auto" | "always" | "never";
   };
+  verification: { enabled: boolean; max_fix_rounds: number };
   orchestrator: { instructions: string | null; tools: BuiltinTools };
   rules: { text: string; enabled: boolean }[];
   terminal: { default_action: ShellAction; rules: { pattern: string; action: ShellAction; note: string }[] };

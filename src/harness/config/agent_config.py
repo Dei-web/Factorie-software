@@ -223,10 +223,19 @@ class OptimizationConfig(BaseModel):
     # retrieve_context) · "standard": el comportamiento por defecto de Strands.
     context_strategy: Literal["saver", "standard"] = "saver"
     # Tokens (entrada + salida) por petición del usuario, sumando todos los agentes. 0 = sin límite.
-    token_budget: int = 0
+    # Por defecto, un tope de seguridad: un proyecto grande cabe, un bucle de una hora no.
+    token_budget: int = 10_000_000
     # Lista de tareas (`todo_write`). "auto": solo donde compensa —orquestador del equipo y
     # agente único con tareas de varios pasos—; los especialistas ya reciben una tarea acotada.
     todos: Literal["auto", "always", "never"] = "auto"
+
+
+class VerificationConfig(BaseModel):
+    """Comprobación que ejecuta el harness cuando el agente da por terminada una tarea."""
+
+    enabled: bool = True
+    # Veces que se devuelven los fallos al equipo antes de entregar el proyecto como «no terminado».
+    max_fix_rounds: int = Field(default=5, ge=0, le=10)
 
 
 # En modo "auto", el agente único usa `todo_write` desde esta puntuación de la tarea (routing.py).
@@ -236,6 +245,7 @@ TODOS_MIN_SCORE = 3
 class FactorieConfig(BaseModel):
     model: ModelConfig = Field(default_factory=ModelConfig)
     optimization: OptimizationConfig = Field(default_factory=OptimizationConfig)
+    verification: VerificationConfig = Field(default_factory=VerificationConfig)
     team: TeamConfig = Field(default_factory=TeamConfig)
     orchestrator: AgentSettings = Field(default_factory=AgentSettings)
     rules: list[Rule] = Field(default_factory=list)

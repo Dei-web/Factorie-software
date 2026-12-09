@@ -16,6 +16,7 @@ las reglas de terminal les aplican igual.
 
 from pathlib import Path
 
+from strands.experimental.context_manager import Offload
 from strands.vended_tools.handoff_to_user import handoff_to_user
 from strands_harness import create_harness
 from strands_harness.tools.subagent import (
@@ -32,6 +33,7 @@ from harness.config.models import build_model
 from harness.execution.runtime import DockerRuntime, Runtime
 from harness.mcps.configured import build_mcp_client
 from harness.policies.hooks import PolicyHooks
+from harness.policies.progress import ProgressGuard
 from harness.policies.repetition import RetryOnLoop
 from harness.prompts.prompt_agent import AGENT_INSTRUCTIONS
 from harness.prompts.team import (
@@ -42,6 +44,7 @@ from harness.prompts.team import (
 from harness.tools.command_tools import make_command_tool
 from harness.tools.screenshot import make_screenshot_tool
 from harness.tools.server_check import make_server_check_tool
+from harness.tools.verify_project import make_verify_project_tool
 
 _BUILTIN_FILE_TOOLS = ("shell", "read", "write", "edit", "web_fetch")
 
@@ -65,20 +68,23 @@ def build_instructions(config: FactorieConfig, workdir: Path | None = None) -> s
 
 
 # Estrategia de contexto «ahorro»: recorta resultados de tools grandes (>2500 tokens) a una vista
-# previa y aparta los de hace más de 5 mensajes; ambos quedan guardados y el agente puede
+# previa y aparta los de hace más de 12 mensajes; ambos quedan guardados y el agente puede
 # recuperarlos con `retrieve_context`. Resume lo antiguo al 70 % y protege de desbordes.
-SAVER_STRATEGIES = [
-    "large_tool_offloading",
-    "stale_tool_cleanup",
-    "proactive_summarization",
-    "overflow_protection",
-]
+# El preset `stale_tool_cleanup` los aparta a los 5 mensajes (dos turnos): en proyectos con muchos
+# archivos el agente olvidaba lo que acababa de leer y volvía a empezar.
+def _saver_strategies() -> list:
+    return [
+        "large_tool_offloading",
+        Offload.drop("tool_results").when(preserve_recent=12),
+        "proactive_summarization",
+        "overflow_protection",
+    ]
 
 
 def context_manager_option(config: FactorieConfig):
     if config.optimization.context_strategy == "saver":
-        # Un dict nuevo por agente: create_harness crea un ContextManager propio para cada uno.
-        return {"strategies": list(SAVER_STRATEGIES)}
+        # Estrategias nuevas por agente: create_harness crea un ContextManager propio para cada uno.
+        return {"strategies": _saver_strategies()}
     return "auto"
 
 
@@ -111,6 +117,9 @@ def runtime_note(runtime: Runtime) -> str:
         "Chromium (`/usr/bin/chromium`, con `--no-sandbox`). No tienes root ni `apt`: instala dependencias con uv "
         "o npm.\n"
         f"- {network}\n"
+        "- Hay PostgreSQL y Redis reales para probar, aunque no Docker. `factorie-postgres USUARIO BASE` arranca "
+        "PostgreSQL en 127.0.0.1:5432 (sin contraseña) y crea ese usuario y esa base; Redis: "
+        "`redis-server --daemonize yes --bind 127.0.0.1`. Úsalos para migraciones y pruebas de integración.\n"
         "- Solo persiste con seguridad lo que está en el WORKDIR.\n"
         "- Un `.venv` o `node_modules` creado fuera del contenedor puede no funcionar: recréalo."
     )
@@ -123,7 +132,7 @@ def create_orchestrator(
     config = config or load_config()
     mode = mode or (config.team.mode if config.team.mode != "auto" else "single")
     # Se reenvían a los subagentes: el panel ve todo el flujo y las políticas les aplican igual.
-    all_hooks = [*(hooks or []), PolicyHooks(config, runtime), RetryOnLoop()]
+    all_hooks = [*(hooks or []), PolicyHooks(config, runtime), RetryOnLoop(), ProgressGuard()]
     command_tools = [
         make_command_tool(spec, runtime, config.terminal) for spec in config.command_tools if spec.enabled
     ]
@@ -160,6 +169,8 @@ def _create_single(
         tools.append(make_screenshot_tool(runtime))
     if flags.server_check:
         tools.append(make_server_check_tool(runtime))
+    if config.verification.enabled:
+        tools.append(make_verify_project_tool(runtime, config))
     tools += command_tools + mcp_clients
 
     return create_harness(
@@ -208,6 +219,8 @@ def make_specialist_builder(
             tools.append(make_screenshot_tool(runtime))
         if "server_check" in granted:
             tools.append(make_server_check_tool(runtime))
+        if config.verification.enabled and key in {"coding_agent", "testing_agent"}:
+            tools.append(make_verify_project_tool(runtime, config))
         if "command_tools" in granted:
             tools += command_tools
         if "mcp" in granted:

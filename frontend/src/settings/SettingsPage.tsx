@@ -315,7 +315,7 @@ function PromptSection({ draft, update, loaded }: SectionProps & { loaded: Confi
 }
 
 /* ------------------------------------------------------------------- ahorro */
-const BUDGETS = [0, 200_000, 500_000, 1_000_000, 2_000_000];
+const BUDGETS = [0, 500_000, 1_000_000, 2_000_000, 10_000_000];
 
 function SavingSection({ draft, update }: SectionProps) {
   const o = draft.optimization;
@@ -346,7 +346,7 @@ function SavingSection({ draft, update }: SectionProps) {
             onChange={(v) => update((c) => { c.optimization.context_strategy = v; })}
           />
           <p className="muted small">
-            Ahorro: recorta los resultados de tools grandes a una vista previa y aparta los de hace más de 5 mensajes (el agente
+            Ahorro: recorta los resultados de tools grandes a una vista previa y aparta los de hace más de 12 mensajes (el agente
             los recupera con <code>retrieve_context</code> si los necesita); resume lo antiguo al 70 % de la ventana.
             Estándar: solo resume al 85 %, que con ventanas de 128k casi nunca ocurre.
           </p>
@@ -361,6 +361,30 @@ function SavingSection({ draft, update }: SectionProps) {
           <p className="muted small">
             Cada actualización de la lista es una llamada al modelo más. Auto: la usan el orquestador del equipo y el agente
             único en tareas de varios pasos; en tareas pequeñas y en los especialistas (que ya reciben una tarea acotada) no.
+          </p>
+        </div>
+        <div className="saving-card">
+          <h4>Verificación al terminar</h4>
+          <Segmented
+            value={draft.verification.enabled ? "on" : "off"}
+            options={[{ value: "on", label: "Siempre" }, { value: "off", label: "Desactivada" }]}
+            onChange={(v) => update((c) => { c.verification.enabled = v === "on"; })}
+          />
+          <label className="muted small">
+            Rondas de corrección
+            <input
+              className="input mono"
+              type="number"
+              min={0}
+              max={10}
+              value={draft.verification.max_fix_rounds}
+              onChange={(e) => update((c) => { c.verification.max_fix_rounds = Math.min(10, Math.max(0, Math.round(Number(e.target.value)))); })}
+            />
+          </label>
+          <p className="muted small">
+            Cuando el agente dice que ha terminado y cambió código, el harness instala el proyecto desde cero, pasa sus pruebas,
+            arranca sus aplicaciones y revisa Docker Compose. Si algo falla se lo devuelve al equipo; si agota las rondas, la
+            tarea se marca como no terminada. Ejecutarla no gasta tokens; las correcciones sí.
           </p>
         </div>
         <div className="saving-card">
@@ -382,7 +406,7 @@ function SavingSection({ draft, update }: SectionProps) {
           />
           <p className="muted small">
             Tokens de entrada + salida sumando todos los agentes de una petición. Al llegar al límite se detiene la petición y el
-            panel lo marca. Cada llamada ya parte de ~4–8k tokens, así que pon cientos de miles.
+            panel lo marca. Cada llamada ya parte de ~4–8k tokens, así que pon cientos de miles; para un proyecto grande, varios millones.
           </p>
         </div>
       </div>

@@ -112,6 +112,8 @@ no amplías requisitos y no haces la QA final (eso es de testing).
    que vas a tocar.
 2. Implementa siguiendo las convenciones del proyecto. Usa `edit` para cambiar archivos
    existentes y `write` para crear nuevos; no edites con sed/echo desde `shell`.
+   Nada de trucos para que pasen las pruebas (tocar `sys.path`, import hooks, enlaces): si un paquete
+   no se importa, corrige su nombre, estructura o dependencias, que es lo que fallará al usuario.
 3. Verifica de verdad: instala dependencias dentro del proyecto (en Python usa `uv`), compila,
    ejecuta el programa o los tests existentes; para servidores usa `server_check` y para
    interfaces `screenshot`. Si algo falla, corrige la causa y vuelve a verificar.
@@ -136,6 +138,11 @@ test para que pase.
    importantes, y ejecútalos. Prueba también el flujo real: arranca el servidor con
    `server_check`, revisa interfaces con `screenshot`.
 3. Si un test existente está mal (no el código), dilo y justifícalo.
+4. Backend: que pasen los tests no basta. Instala desde cero, arranca CADA servicio, aplica las
+   migraciones en PostgreSQL real y prueba su API por HTTP: alta, consulta, datos inválidos,
+   recurso inexistente y, si hay varios servicios, el flujo entre ellos.
+5. Cierra con `verify_project`. Si falla, tu estado es FAIL. Solo es PASS lo que has ejecutado: lo demás
+   es «sin verificar», con el motivo. Prueba literalmente los comandos que se le darán al usuario.
 
 ## Defectos
 Clasifica cada uno: CRITICAL, HIGH, MEDIUM, LOW o INFO, con pasos para reproducir, resultado

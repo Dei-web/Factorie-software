@@ -130,7 +130,7 @@ export function splitRuns(events: FlowEvent[]): Run[] {
       runs.push(current);
     }
     current.events.push(event);
-    if (!event.parent_agent_id && ["run_end", "handoff", "exception"].includes(event.kind)) {
+    if (!event.parent_agent_id && ["run_end", "handoff", "exception", "verification"].includes(event.kind)) {
       current.endTs = event.ts;
       current.status = event.kind === "handoff" ? "waiting" : event.status;
     }
@@ -233,6 +233,11 @@ export function buildModel(events: FlowEvent[], now = Date.now() / 1000): FlowMo
         running = false;
         agent.status = event.status === "error" ? "error" : "ok";
         addTokens(agent, data.usage);
+        break;
+      case "verification":
+        // La hace el harness después de que el agente termine: la petición sigue en marcha.
+        running = event.status === "running";
+        agent.status = event.status === "info" ? "ok" : event.status;
         break;
       case "handoff":
         running = false;

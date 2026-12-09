@@ -189,7 +189,7 @@ _image_lock = threading.Lock()
 def image_tag() -> str:
     uid, gid = os.getuid(), os.getgid()
     digest = hashlib.sha256(f"{uid}:{gid}".encode())
-    for file in ("Dockerfile", "entrypoint.sh", "proxy.py"):
+    for file in ("Dockerfile", "entrypoint.sh", "factorie-postgres.sh", "proxy.py"):
         digest.update((IMAGE_DIR / file).read_bytes())
     return f"factorie-sandbox:{digest.hexdigest()[:12]}"
 

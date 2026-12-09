@@ -17,6 +17,7 @@ from harness.memory.manager import MemoryManager
 from harness.observability.store import FlowEventStore
 from harness.observability.tracer import FlowTracer
 from harness.policies.budget import TokenBudget
+from harness.verification.gate import VerificationGate
 from harness.routing import route_task, score_task
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
@@ -59,6 +60,7 @@ class Application:
     is_new: bool
     tracer: FlowTracer
     budget: TokenBudget
+    gate: VerificationGate
     mode: str
 
 
@@ -154,4 +156,6 @@ def create_application(
         single_todos=use_single_todos(config, execution.mode_score),
     )
 
-    return Application(agent, workdir, runtime, execution, is_new, tracer, budget, mode)
+    gate = VerificationGate(config, runtime, tracer, budget)
+
+    return Application(agent, workdir, runtime, execution, is_new, tracer, budget, gate, mode)

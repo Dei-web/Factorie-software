@@ -10,6 +10,7 @@ Construido sobre [`strands-harness`](https://pypi.org/project/strands-harness/) 
 - **Conversaciones continuas:** el historial se guarda en disco, así que puedes pedir cambios sobre lo ya hecho o reiniciar y seguir donde quedaste.
 - **Verificación real:** ejecuta tests, prueba servidores y toma capturas de las interfaces web para revisarlas.
 - **Aislamiento:** cada proyecto se ejecuta en su propio contenedor Docker ([detalles y límites](docs/sandbox.md)).
+- **Verificación:** al terminar, el harness instala, prueba y arranca el proyecto; si falla, se lo devuelve al equipo ([qué comprueba](docs/verificacion.md)).
 - **CLI y Telegram** como canales de entrada.
 
 ## Requisitos

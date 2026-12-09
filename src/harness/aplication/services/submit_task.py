@@ -63,6 +63,7 @@ class SubmitTask:
                 "is_new": app.is_new,
                 "tracer": app.tracer,
                 "budget": app.budget,
+                "gate": app.gate,
                 "mode": app.mode,
                 "config_version": version,
             }
@@ -90,6 +91,7 @@ class SubmitTask:
         # El presupuesto de tokens es por petición: una respuesta a un interrupt (resume) sigue
         # contando contra la misma petición.
         conversation["budget"].reset()
+        prompt += conversation["gate"].start()
         result = self._run(conversation, prompt)
         return self._process_result(result, conversation_key)
 
@@ -133,7 +135,10 @@ class SubmitTask:
         conversation = self.conversations.get(conversation_key)
         if conversation is None:
             return False
-        conversation["agent"].cancel(message="Tarea detenida por el usuario.")
+        gate = conversation["gate"]
+        gate.stop()
+        if not gate.active:
+            conversation["agent"].cancel(message="Tarea detenida por el usuario.")
         return True
 
     def reset(self, conversation_key: str = "cli") -> None:
@@ -177,7 +182,13 @@ class SubmitTask:
         return PendingInterrupt(id=interrupt.id, kind="question", message=str(interrupt.reason))
 
     def _process_result(self, result, conversation_key: str) -> TaskResult:
-        execution = self.conversations[conversation_key]["execution"]
+        conversation = self.conversations[conversation_key]
+        execution = conversation["execution"]
+
+        # «Terminado» lo decide la verificación del harness, no el agente.
+        result, response, cancelled = conversation["gate"].finish(
+            result, lambda message: self._run(conversation, message)
+        )
 
         pending = [
             p for p in (self._to_pending(i) for i in (result.interrupts or [])) if p is not None
@@ -198,6 +209,6 @@ class SubmitTask:
 
         return TaskResult(
             execution_id=execution.execution_id,
-            response=str(result),
-            cancelled=result.stop_reason == "cancelled",
+            response=response,
+            cancelled=cancelled,
         )

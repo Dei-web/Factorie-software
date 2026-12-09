@@ -37,6 +37,10 @@ class TokenBudget(HookProvider):
             self._agents = {key: (agent, _total(agent)) for key, (agent, _) in self._agents.items()}
             self._exceeded = False
 
+    @property
+    def exceeded(self) -> bool:
+        return self._exceeded
+
     def spent(self) -> int:
         with self._lock:
             return sum(max(0, _total(agent) - base) for agent, base in self._agents.values())

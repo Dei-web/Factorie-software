@@ -121,3 +121,21 @@ def test_unreachable_database_explains_what_to_do():
     with pytest.raises(RuntimeError, match="docker compose up") as error:
         MemoryManager(Database("postgresql://u:secreto@127.0.0.1:1/x")).list_executions()
     assert "secreto" not in str(error.value)
+
+
+def test_verification_decides_the_final_state(db):
+    from harness.observability.tracer import FlowTracer
+
+    store = FlowEventStore(db)
+    tracer = FlowTracer("e1", store)
+    _event(store, kind="run_start", status="running")
+    _event(store, kind="run_end", status="ok", data={"response": "Listo"})
+    tracer.record_verification("running", "Verificando", {})
+    assert store.summaries()["e1"]["state"] == "running"
+    checks = [{"name": "Arrancar", "status": "fail", "detail": "x", "command": ""}]
+    tracer.record_verification("error", "NO terminado", {"checks": checks, "response": "## ❌", "fingerprint": "f"})
+    assert store.summaries()["e1"]["state"] == "error"
+    assert tracer.last_verification()["data"]["checks"] == checks
+    tracer.record_verification("ok", "Verificado", {"checks": [], "response": "Listo. ¿Sigo?", "fingerprint": "g"})
+    summary = store.summaries()["e1"]
+    assert (summary["state"], summary["response"]) == ("done", "Listo. ¿Sigo?")

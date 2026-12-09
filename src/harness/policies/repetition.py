@@ -18,7 +18,7 @@ _PROBE = 200
 _CHECK_EVERY = 500
 
 _NUDGE = (
-    "\n\n# Aviso\nTu intento anterior se descartó porque repetías el mismo texto en bucle. No vuelvas a anunciar "
+    "[Aviso automático del sistema] Tu intento anterior se descartó porque repetías el mismo texto en bucle. No vuelvas a anunciar "
     "el plan: llama ya a la herramienta que toque, de las que tienes. Si no tienes una para hacerlo tú, "
     "delégalo; si no puedes delegar, termina explicando qué falta."
 )
@@ -68,14 +68,41 @@ def _clean_history(messages: list) -> list:
     ]
 
 
+def _retry_history(messages: list) -> list:
+    """Historial para reintentar: sin los «ahora voy a…» que el modelo imita y con el aviso al final."""
+    result = []
+    for m in messages:
+        if m["role"] == "assistant" and any("toolUse" in b for b in m["content"]):
+            m = {**m, "content": [b for b in m["content"] if "text" not in b]}
+        result.append(m)
+    if result and result[-1]["role"] == "user":
+        result[-1] = {**result[-1], "content": [*result[-1]["content"], {"text": _NUDGE}]}
+    else:
+        result.append({"role": "user", "content": [{"text": _NUDGE}]})
+    return result
+
+
+def _must_delegate(tool_specs: list | None) -> bool:
+    """El orquestador del equipo: puede delegar, pero no escribir."""
+    names = {spec["name"] for spec in tool_specs or []}
+    return "subagent" in names and not names & {"write", "edit", "shell"}
+
+
 class LoopGuardModel(OpenAIModel):
     _loops = 0
+    # Lo activa ProgressGuard: la próxima llamada del orquestador tiene que delegar.
+    force_delegation = False
 
     async def stream(self, messages, tool_specs=None, system_prompt=None, **kwargs: Any):
+        messages = _clean_history(messages)
         if self._loops:
-            system_prompt = (system_prompt or "") + _NUDGE
+            messages = _retry_history(messages)
+        forced, self.force_delegation = self.force_delegation or self._loops == MAX_RETRIES, False
+        if forced and _must_delegate(tool_specs):
+            # El aviso no bastó, así que se le obliga a delegar.
+            kwargs["tool_choice"] = {"tool": {"name": "subagent"}}
         text, checked = "", 0
-        async with aclosing(super().stream(_clean_history(messages), tool_specs, system_prompt, **kwargs)) as chunks:
+        async with aclosing(super().stream(messages, tool_specs, system_prompt, **kwargs)) as chunks:
             async for chunk in chunks:
                 if "contentBlockStart" in chunk:
                     text, checked = "", 0
