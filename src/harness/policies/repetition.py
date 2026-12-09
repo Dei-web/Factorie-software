@@ -24,6 +24,15 @@ _NUDGE = (
 )
 
 
+# Algunos modelos (p. ej. Inkling) pueden pasar minutos razonando y cerrar el turno sin texto ni herramientas.
+_EMPTY_NUDGE = (
+    "[Aviso automático del sistema] Tu respuesta anterior llegó vacía: sin texto y sin llamar a ninguna "
+    "herramienta, así que se descartó. Haz ya la tarea con tus herramientas (por ejemplo, escribe los archivos "
+    "con `write`) y termina con tu informe. No razones más de lo necesario."
+)
+MAX_EMPTY_RETRIES = 2
+
+
 class RepetitionLoopError(Exception):
     def __init__(self, attempt: int):
         super().__init__(
@@ -68,7 +77,7 @@ def _clean_history(messages: list) -> list:
     ]
 
 
-def _retry_history(messages: list) -> list:
+def _retry_history(messages: list, nudge: str = _NUDGE) -> list:
     """Historial para reintentar: sin los «ahora voy a…» que el modelo imita y con el aviso al final."""
     result = []
     for m in messages:
@@ -76,9 +85,9 @@ def _retry_history(messages: list) -> list:
             m = {**m, "content": [b for b in m["content"] if "text" not in b]}
         result.append(m)
     if result and result[-1]["role"] == "user":
-        result[-1] = {**result[-1], "content": [*result[-1]["content"], {"text": _NUDGE}]}
+        result[-1] = {**result[-1], "content": [*result[-1]["content"], {"text": nudge}]}
     else:
-        result.append({"role": "user", "content": [{"text": _NUDGE}]})
+        result.append({"role": "user", "content": [{"text": nudge}]})
     return result
 
 
@@ -90,6 +99,7 @@ def _must_delegate(tool_specs: list | None) -> bool:
 
 class LoopGuardModel(OpenAIModel):
     _loops = 0
+    _empty = 0  # respuestas vacías seguidas; la siguiente llamada lleva el aviso
     # Lo activa ProgressGuard: la próxima llamada del orquestador tiene que delegar.
     force_delegation = False
 
@@ -97,6 +107,8 @@ class LoopGuardModel(OpenAIModel):
         messages = _clean_history(messages)
         if self._loops:
             messages = _retry_history(messages)
+        elif self._empty:
+            messages = _retry_history(messages, _EMPTY_NUDGE)
         forced, self.force_delegation = self.force_delegation or self._loops == MAX_RETRIES, False
         if forced and _must_delegate(tool_specs):
             # El aviso no bastó, así que se le obliga a delegar.
@@ -119,6 +131,13 @@ class LoopGuardModel(OpenAIModel):
         self._loops = 0
 
 
+def is_empty(message: dict) -> bool:
+    """Sin texto visible y sin llamadas a herramientas (el razonamiento no cuenta)."""
+    return not any(
+        "toolUse" in block or ("text" in block and block["text"].strip()) for block in message.get("content") or []
+    )
+
+
 class RetryOnLoop(HookProvider):
     def register_hooks(self, registry: HookRegistry, **kwargs: Any) -> None:
         registry.add_callback(AfterModelCallEvent, self._after_model)
@@ -127,3 +146,13 @@ class RetryOnLoop(HookProvider):
     def _after_model(event: AfterModelCallEvent) -> None:
         if isinstance(event.exception, RepetitionLoopError) and event.exception.attempt <= MAX_RETRIES:
             event.retry = True
+            return
+        model = event.agent.model
+        response = event.stop_response
+        if not isinstance(model, LoopGuardModel) or response is None:
+            return
+        if response.stop_reason == "end_turn" and is_empty(response.message) and model._empty < MAX_EMPTY_RETRIES:
+            model._empty += 1
+            event.retry = True
+        else:
+            model._empty = 0

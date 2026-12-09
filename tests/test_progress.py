@@ -123,12 +123,18 @@ def test_stuck_orchestrator_is_forced_to_delegate(monkeypatch):
     assert [c for c in calls if c] == [{"tool": {"name": "subagent"}}]
 
 
+def _status(code):
+    request = httpx.Request("POST", "http://x")
+    return openai.APIStatusError("Overloaded", response=httpx.Response(code, request=request), body=None)
+
+
 @pytest.mark.parametrize("error", [
     openai.APIConnectionError(request=httpx.Request("POST", "http://x")),
     httpx.RemoteProtocolError("cortada"),
+    _status(503),
 ])
 def test_connection_errors_are_retried(monkeypatch, error):
-    monkeypatch.setattr(progress, "CONNECTION_DELAYS", (0, 0, 0))
+    monkeypatch.setattr(progress, "CONNECTION_DELAYS", (0, 0, 0))  # 3 reintentos
     agent, calls, _ = run(monkeypatch, lambda n: error if n < 4 else "fin")
     assert str(agent("hola")).strip() == "fin"
     agent, calls, _ = run(monkeypatch, lambda n: error)
@@ -137,8 +143,9 @@ def test_connection_errors_are_retried(monkeypatch, error):
     assert len(calls) == 4
 
 
-def test_other_errors_are_not_retried():
+@pytest.mark.parametrize("error", [ValueError("x"), _status(400), _status(401)])
+def test_other_errors_are_not_retried(error):
     event = SimpleNamespace(agent=Agent(model=LoopGuardModel(client_args={"api_key": "x"}, model_id="x")),
-                            exception=ValueError("x"), retry=False)
+                            exception=error, retry=False)
     asyncio.run(ProgressGuard()._after_model(event))
     assert event.retry is False

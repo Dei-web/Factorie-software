@@ -41,7 +41,10 @@ READ_TOOLS = {"read", "retrieve_context"}
 # No cambian nada del proyecto: ni cuentan como lectura ni como avance.
 NEUTRAL_TOOLS = {"todo_write"}
 
-CONNECTION_DELAYS = (5, 15, 30)
+# Esperas antes de reintentar un corte de conexión o un proveedor saturado (unos 9 min en total). Los
+# endpoints gratuitos de NVIDIA devuelven 503 «Overloaded» cuando su cola pasa de 15 s.
+CONNECTION_DELAYS = (5, 15, 30, 60, 120, 120, 180)
+_TRANSIENT_STATUS = {500, 502, 503, 504, 529}
 
 
 def _key(tool_use: dict) -> tuple[str, str]:
@@ -164,4 +167,6 @@ class ProgressGuard(HookProvider):
 
 
 def _is_connection_error(error: BaseException | None) -> bool:
+    if isinstance(error, openai.APIStatusError):
+        return error.status_code in _TRANSIENT_STATUS
     return isinstance(error, (openai.APIConnectionError, httpx.TransportError))

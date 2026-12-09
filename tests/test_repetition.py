@@ -103,3 +103,26 @@ def test_everyone_who_edits_gets_the_edit_rule(key):
 
     assert specialist_appendix(key, ["read", "edit"], "/x").count("`old_str` es texto copiado exacto") == 1
     assert "`old_str`" not in specialist_appendix(key, ["read"], "/x")
+
+
+# ------------------------------------------------------------------------ respuestas vacías
+def test_empty_answer_is_asked_again(monkeypatch):
+    calls = []
+    fake_stream(monkeypatch, ["", "  ", "Escrito spec/SPEC.md."], calls)
+    agent = make_agent()
+    assert str(agent("escribe la especificación")).strip() == "Escrito spec/SPEC.md."
+    assert len(calls) == 3
+    assert "llegó vacía" not in str(calls[0]["messages"])
+    assert "llegó vacía" in calls[1]["messages"][-1]["content"][-1]["text"]
+    assert [m["role"] for m in agent.messages] == ["user", "assistant"]  # ni el aviso ni lo vacío se guardan
+    assert agent.model._empty == 0
+
+
+def test_empty_answer_gives_up_after_the_retries(monkeypatch):
+    from harness.policies.repetition import MAX_EMPTY_RETRIES
+
+    calls = []
+    fake_stream(monkeypatch, [""] * 10, calls)
+    agent = make_agent()
+    assert str(agent("hola")).strip() == ""
+    assert len(calls) == MAX_EMPTY_RETRIES + 1
