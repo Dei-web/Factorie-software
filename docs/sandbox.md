@@ -98,3 +98,10 @@ Al cambiar la imagen se construye otra y la anterior queda en disco. `docker ima
 ```bash
 uv run pytest      # necesita Docker, PostgreSQL e Internet
 ```
+
+## Modo local
+
+Con `mode: local` (**Configuración → Contenedor → Mi máquina**) los agentes ejecutan comandos con tu usuario y tu
+Docker. Pueden leer y cambiar cualquier archivo tuyo y los contenedores de otros proyectos. Las reglas de la terminal
+deniegan `sudo` y piden permiso para borrar o parar contenedores y volúmenes, pero comparan el texto del comando: evitan
+accidentes, no un comando escrito de otra forma o dentro de un script. Haz copia de lo que no quieras perder.

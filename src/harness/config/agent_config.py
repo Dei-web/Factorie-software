@@ -77,6 +77,12 @@ class TerminalPolicy(BaseModel):
             ShellRule(pattern="*sudo *", action="deny", note="Nunca con privilegios de root"),
             ShellRule(pattern="*rm -rf /*", action="deny", note="Borrado fuera del proyecto"),
             ShellRule(pattern="*git push*", action="ask", note="Publicar cambios"),
+            # En modo local, Docker es el del usuario y tiene también sus otros proyectos.
+            ShellRule(pattern="*docker*prune*", action="ask", note="Borra datos de Docker de otros proyectos"),
+            ShellRule(pattern="*docker volume rm*", action="ask", note="Borra una base de datos"),
+            ShellRule(pattern="*docker rm *", action="ask", note="Borra contenedores"),
+            ShellRule(pattern="*docker stop *", action="ask", note="Para contenedores"),
+            ShellRule(pattern="*docker kill *", action="ask", note="Para contenedores"),
         ]
     )
 

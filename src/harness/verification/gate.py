@@ -13,7 +13,7 @@ from harness.observability.tracer import FlowTracer
 from harness.policies.budget import TokenBudget
 from harness.verification.files import fingerprint
 from harness.verification.report import Check, Report
-from harness.verification.verifier import Stopped, Verifier
+from harness.verification.verifier import Stopped, verify
 
 FIX_PROMPT = """[Verificación automática del harness — ronda {round} de {rounds}]
 Has dado el trabajo por terminado, pero el harness ha instalado el proyecto desde cero, ha ejecutado sus \
@@ -43,12 +43,7 @@ class VerificationGate:
         self._stop = False
         self._round = 0
         self._baseline = ""
-        self._verifier = lambda: Verifier(
-            runtime,
-            terminal=config.terminal,
-            registry=runtime.mode == "docker" and config.sandbox.network != "none",
-            should_stop=lambda: self._stop,
-        )
+        self._verify = lambda: verify(runtime, config, lambda: self._stop)
 
     # ---------------------------------------------------------------------- petición
     def start(self) -> str:
@@ -70,7 +65,9 @@ class VerificationGate:
             if result.stop_reason in {"interrupt", "cancelled"} or not self.settings.enabled:
                 return result, response, result.stop_reason == "cancelled"
             current = fingerprint(self.runtime.workdir)
-            if current == self._baseline:
+            unchanged = current == self._baseline
+            # Un proyecto que nunca se ha verificado se comprueba aunque esta vez no cambie nada.
+            if unchanged and (self._round or self._verified_before()):
                 # Solo contestó algo. Si el proyecto seguía roto, se recuerda: puede haber dicho «listo».
                 last = self._last_failure()
                 if last is not None:
@@ -80,7 +77,7 @@ class VerificationGate:
             self.active = True
             self.tracer.record_verification("running", "Verificando el proyecto", {})
             try:
-                report = self._verifier().run()
+                report = self._verify()
             except Stopped:
                 self.tracer.record_verification("info", "Verificación detenida por el usuario", {"response": response})
                 return result, response, True
@@ -89,6 +86,10 @@ class VerificationGate:
             finally:
                 self.active = False
 
+            if unchanged and not report.checks:
+                # Solo conversación y nada que ejecutar: no se añade ningún informe.
+                self._record(report, response, current, "No hay nada que verificar")
+                return result, response, False
             if not report.failed or self._round >= self.settings.max_fix_rounds or self.budget.exceeded:
                 return result, self._close(report, response, current), False
 
@@ -127,6 +128,10 @@ class VerificationGate:
         self.tracer.record_verification(
             status, title, {**report.to_dict(), "response": response, "fingerprint": code}
         )
+
+    def _verified_before(self) -> bool:
+        last = self.tracer.last_verification()
+        return last is not None and bool(last["data"].get("fingerprint"))
 
     def _last_failure(self) -> Report | None:
         last = self.tracer.last_verification()

@@ -18,14 +18,16 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from harness.config.agent_config import TerminalPolicy
-from harness.execution.runtime import Runtime
+from harness.config.agent_config import FactorieConfig, TerminalPolicy
+from harness.execution.runtime import DockerRuntime, LocalRuntime, Runtime
 from harness.policies.hooks import evaluate_command
 from harness.verification.compose import Stack, check_stacks, example_env
 from harness.verification.files import read, walk
 from harness.verification.report import Report
+from harness.verification.stack import run_stack
 
 TOTAL_SECONDS = 30 * 60
+STACK_SECONDS = 25 * 60
 INSTALL_SECONDS = 480
 TEST_SECONDS = 300
 START_SECONDS = 45
@@ -69,12 +71,14 @@ class Verifier:
         terminal: TerminalPolicy | None = None,
         registry: bool = False,
         should_stop: Callable[[], bool] = lambda: False,
+        run_compose: bool = False,
     ):
         self.runtime = runtime
         self.root = Path(runtime.workdir).resolve()
         self.terminal = terminal or TerminalPolicy()
         self.registry = registry
         self.should_stop = should_stop
+        self.run_compose = run_compose
         self.report = Report()
         self.copy = ""
         self.deadline = 0.0
@@ -131,11 +135,49 @@ class Verifier:
         if not files:
             return self.report
         self._syntax(files)
-        stacks = check_stacks(self.root, files, self.registry, self.report)
+        stacks = check_stacks(self.root, files, self.registry, self.report, self.run_compose)
+        self._packages(files, stacks)
+        if self.run_compose:
+            self._compose(stacks)
+        return self.report
+
+    def _compose(self, stacks: list[Stack]) -> None:
+        self.deadline = time.monotonic() + STACK_SECONDS
+        for stack in stacks:
+            name = f"Levantar {self._name(stack.file)} con Docker Compose"
+            if self.report.failed:
+                # Construir tarda minutos: primero lo que ya se sabe que está mal.
+                self.report.add(name, "skip", "se probará cuando pase lo anterior")
+                continue
+            blocked = self._blocked("docker compose up --build")
+            if blocked:
+                self.report.add(name, "skip", blocked)
+                continue
+            try:
+                run_stack(self.root, stack.file, self.report, self._checkpoint, self._probe_when_ready)
+            except (TimeoutError, subprocess.TimeoutExpired):
+                self.report.add(name, "skip", "se agotó el tiempo")
+            except (OSError, ValueError) as error:
+                self.report.add(name, "skip", f"no se pudo usar Docker: {error}")
+
+    def _probe_when_ready(self, base: str) -> list[str]:
+        limit = time.monotonic() + START_SECONDS
+        while True:
+            self._checkpoint()
+            code, body = LocalRuntime(self.root).fetch(base + "/", timeout=3)
+            if code is not None:
+                return self._probe(base, LocalRuntime(self.root).fetch)
+            if time.monotonic() > limit:
+                # Otros errores son de un puerto que no habla HTTP (gRPC, métricas…).
+                refused = re.match(r"URLError.*(refused|reset)|Connection|RemoteDisconnected", body)
+                return ["el puerto publicado no responde"] if refused else []
+            time.sleep(1)
+
+    def _packages(self, files: list[Path], stacks: list[Stack]) -> None:
         units = self._python_units(files)
         others = [f for f in files if f.name in {"package.json", "go.mod", "Cargo.toml"}]
         if not units and not others:
-            return self.report
+            return
         try:
             # Con `tar` y no `cp`: hay que dejar fuera los entornos del agente.
             made = self.runtime.run(
@@ -148,7 +190,7 @@ class Verifier:
             if made.returncode or not self.copy.startswith("/tmp/factorie-verify."):
                 self.copy = ""
                 self.report.add("Copia limpia del proyecto", "skip", made.stderr or "no se pudo crear")
-                return self.report
+                return
             backends = self._start_backends(stacks, units)
             for unit in units:
                 self._python(unit, stacks, backends)
@@ -163,7 +205,6 @@ class Verifier:
                 self.runtime.run(f"rm -rf {shlex.quote(self.copy)}", timeout=120)
         if not any(u.tests for u in units) and any(u.apps for u in units):
             self.report.add("Pruebas automáticas", "fail", "El proyecto tiene aplicaciones pero ninguna prueba.")
-        return self.report
 
     def _syntax(self, files: list[Path]) -> None:
         errors = []
@@ -313,9 +354,11 @@ class Verifier:
             output = log.read().decode("utf-8", "replace")[-6000:]
         return ready, problems, output.replace(self.copy, str(self.root))
 
-    def _probe(self, base: str) -> list[str]:
+    def _probe(self, base: str, fetch=None) -> list[str]:
         """Pide las rutas GET sin parámetros: ninguna debe dar un error interno."""
         paths = ["/", "/health"]
+        local = fetch is not None
+        fetch = fetch or self.runtime.fetch
         # `fetch` recorta el cuerpo: el esquema se resume donde corre el proyecto.
         script = (
             "import json,sys,urllib.request as u\n"
@@ -324,9 +367,10 @@ class Verifier:
             "any(a.get('required') for a in m['get'].get('parameters',[]))]))"
         )
         problems = []
-        code, _ = self.runtime.fetch(base + "/openapi.json", timeout=10)
+        code, _ = fetch(base + "/openapi.json", timeout=10)
         if code == 200:
-            result = self.runtime.run(f"python3 -c {shlex.quote(script)} {base}", timeout=30)
+            runner = LocalRuntime(self.root) if local else self.runtime
+            result = runner.run(f"python3 -c {shlex.quote(script)} {base}", timeout=30)
             try:
                 paths += [p for p in json.loads(result.stdout) if p not in paths]
             except ValueError:
@@ -335,7 +379,7 @@ class Verifier:
             problems.append(f"GET /openapi.json -> {code}")
         for path in paths[:MAX_ROUTES]:
             self._checkpoint()
-            code, body = self.runtime.fetch(base + shlex.quote(path).strip("'"), timeout=10)
+            code, body = fetch(base + shlex.quote(path).strip("'"), timeout=10)
             # 502-504: un gateway cuyo servicio de detrás no está levantado aquí.
             if code is None or (code >= 500 and code not in {502, 503, 504}):
                 problems.append(f"GET {path} -> {code or 'sin respuesta'} {body[:300]}")
@@ -426,6 +470,30 @@ class Verifier:
         if "test" in scripts and "no test specified" not in scripts["test"]:
             code, output = self._exec(folder, "npm test", TEST_SECONDS, {"CI": "true"})
             self._record("Pruebas de " + name, "npm test", code, output)
+
+
+def verify(runtime: Runtime, config: FactorieConfig, should_stop: Callable[[], bool] = lambda: False) -> Report:
+    """Verifica según el modo de ejecución.
+
+    En modo ``local`` el agente trabaja en la máquina del usuario, pero las pruebas siguen yendo a un
+    contenedor: en el host usarían por error las bases de datos de otros proyectos. Lo que sí se hace en
+    el host es levantar el Compose, con recursos propios.
+    """
+    online = config.sandbox.network != "none"
+    if runtime.mode == "docker":
+        return Verifier(runtime, config.terminal, online, should_stop).run()
+    try:
+        isolated = DockerRuntime(runtime.workdir, config.sandbox.model_copy(update={"mode": "docker"}))
+        started = isolated.ensure()
+    except (RuntimeError, OSError, subprocess.SubprocessError) as error:
+        report = Report()
+        report.add("Verificación automática", "skip", f"necesita Docker para no tocar tus bases de datos: {error}")
+        return report
+    try:
+        return Verifier(isolated, config.terminal, online, should_stop, run_compose=True).run()
+    finally:
+        if started:
+            isolated.stop()
 
 
 def _find_apps(source: str) -> list[tuple[str, str]]:

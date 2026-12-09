@@ -1,4 +1,4 @@
-"""Comprobaciones de Docker Compose sin construir ni levantar nada.
+"""Comprobaciones de Docker Compose sin construir ni levantar nada (de eso se ocupa ``stack.py``).
 
 Dentro del contenedor del proyecto no hay Docker, y construir en el host ejecutaría código del agente
 fuera del aislamiento. Aun así se detectan los errores más comunes: imágenes que no existen, archivos
@@ -286,7 +286,9 @@ def _missing_module(command: list[str], workdir: str, python_paths: list[str], f
     )
 
 
-def check_stacks(root: Path, files: list[Path], allowed: bool, report: Report) -> list[Stack]:
+def check_stacks(
+    root: Path, files: list[Path], allowed: bool, report: Report, will_run: bool = False
+) -> list[Stack]:
     stacks = load_stacks(root, files, report)
     bases: set[str] = set()
     for stack in stacks:
@@ -296,7 +298,7 @@ def check_stacks(root: Path, files: list[Path], allowed: bool, report: Report) -
         if len(report.of("fail")) == before:
             report.add(f"{stack.file.relative_to(root)}: estructura", "ok", f"{len(stack.services)} servicios")
     check_images(root, stacks, bases, allowed, report)
-    if stacks:
+    if stacks and not will_run:
         report.add(
             "Levantar el stack con Docker Compose", "skip",
             "no hay Docker dentro del contenedor: pruébalo con `docker compose up --build`",

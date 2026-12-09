@@ -2,7 +2,7 @@ from strands import tool
 
 from harness.config.agent_config import FactorieConfig
 from harness.execution.runtime import Runtime
-from harness.verification.verifier import Verifier
+from harness.verification.verifier import verify
 
 
 def make_verify_project_tool(runtime: Runtime, config: FactorieConfig):
@@ -15,11 +15,7 @@ def make_verify_project_tool(runtime: Runtime, config: FactorieConfig):
         Compose y los Dockerfile. No modifica el proyecto. Puede tardar varios minutos: úsala cuando
         creas que has terminado, no después de cada cambio.
         """
-        report = Verifier(
-            runtime,
-            terminal=config.terminal,
-            registry=runtime.mode == "docker" and config.sandbox.network != "none",
-        ).run()
+        report = verify(runtime, config)
         if not report.checks:
             return "No hay nada que comprobar automáticamente: verifica tú el resultado y di cómo lo hiciste."
         verdict = "FALLA: el trabajo NO está terminado." if report.failed else "CORRECTO."

@@ -98,10 +98,25 @@ def _plugins(todos: bool) -> list[str]:
     return ["todos", "environment"] if todos else ["environment"]
 
 
+LOCAL_NOTE = """
+
+# Entorno de ejecución
+- Trabajas en la máquina del usuario, con su red y su Docker. Puedes usar `docker compose up -d --build` para \
+construir y levantar el proyecto: hazlo y comprueba `docker compose ps`, los logs y sus rutas HTTP.
+- Si una imagen da `not found`, la etiqueta no existe: corrígela en el Compose. No es un problema de red.
+- Hay otros proyectos del usuario en marcha. No pares, borres ni modifiques sus contenedores, volúmenes, bases \
+de datos o archivos: actúa solo sobre el WORKDIR y el Compose de este proyecto.
+- Antes de publicar un puerto mira cuáles están ocupados (`ss -ltn`). Si hay conflicto, cambia el de ESTE \
+proyecto con su variable en `.env`.
+- Nunca ejecutes pruebas ni migraciones contra una base de datos que no haya creado este proyecto: lo que \
+escucha en localhost:5432 puede ser de otro. Usa la URL de la base de su Compose.
+- Sin `sudo` ni instalaciones globales."""
+
+
 def runtime_note(runtime: Runtime) -> str:
-    """Lo que el agente debe saber del contenedor (vacío en modo local)."""
+    """Lo que el agente debe saber del sitio donde se ejecutan sus comandos."""
     if not isinstance(runtime, DockerRuntime):
-        return ""
+        return LOCAL_NOTE
     network = {
         "open": "Hay acceso a Internet.",
         "none": "No hay red: no puedes instalar dependencias ni descargar nada.",

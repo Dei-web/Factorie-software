@@ -195,7 +195,7 @@ def make_gate(tmp_path, monkeypatch, reports, rounds=3, enabled=True):
             raise item
         return item
 
-    monkeypatch.setattr(gate_module.Verifier, "run", run)
+    monkeypatch.setattr(gate_module, "verify", lambda *a: run(None))
     root = write(tmp_path, {"a.py": "0"})
     budget = SimpleNamespace(exceeded=False)
     gate = VerificationGate(config, LocalRuntime(root), FakeTracer(), budget)
@@ -230,9 +230,20 @@ def test_never_says_done_if_it_still_fails(tmp_path, monkeypatch):
 
 def test_no_changes_no_verification(tmp_path, monkeypatch):
     gate, agent, sent, root, _ = make_gate(tmp_path, monkeypatch, [])
+    gate.tracer.record_verification("ok", "", {"fingerprint": "anterior"})
+    gate.tracer.events[0]["data"]["checks"] = []
     (root / "spec.md").write_text("solo documentación")
     assert gate.finish(Result("Hola"), agent)[1] == "Hola"
-    assert not gate.tracer.events
+    assert len(gate.tracer.events) == 1
+
+
+def test_a_project_never_verified_is_checked_even_without_changes(tmp_path, monkeypatch):
+    gate, agent, sent, _, _ = make_gate(tmp_path, monkeypatch, [BAD, GOOD])
+    _, response, _ = gate.finish(Result("No es culpa mía, es la red"), agent)
+    assert len(sent) == 1 and "✅ Verificado" in response
+
+    gate, agent, sent, _, _ = make_gate(tmp_path, monkeypatch, [Report()])
+    assert gate.finish(Result("Hola"), agent)[1] == "Hola"
 
 
 def test_unverified_is_not_presented_as_working(tmp_path, monkeypatch):
@@ -288,3 +299,62 @@ def test_submit_task_uses_the_gate(tmp_path, monkeypatch):
     result = service.submit("haz algo")
     assert sent[0] == "haz algo" and "ronda 1" in sent[1]
     assert "✅ Verificado" in result.response and not result.cancelled
+
+
+# ---------------------------------------------------------------------- Compose en el host
+def test_isolated_stack_cannot_touch_user_resources(tmp_path):
+    from harness.verification.stack import isolate, outside_mounts
+
+    config = {
+        "name": "tienda",
+        "volumes": {"datos": {"name": "datos_reales"}},
+        "services": {
+            "api": {"build": {"context": "."}, "image": "mia:1", "container_name": "api", "ports": [{"target": 80, "published": "80"}]},
+            "db": {"image": "postgres:16", "ports": [{"target": 5432, "published": "5432"}],
+                   "volumes": [{"type": "bind", "source": "/var/run/docker.sock"}]},
+        },
+    }
+    assert isolate(config, "v1") == ""
+    assert config["volumes"]["datos"]["name"] == "v1_datos"
+    api, db = config["services"]["api"], config["services"]["db"]
+    assert "container_name" not in api and "image" not in api and "ports" not in db
+    assert api["ports"] == [{"target": 80, "host_ip": "127.0.0.1", "protocol": "tcp"}]
+    assert outside_mounts(config, tmp_path) == ["db: /var/run/docker.sock"]
+    assert isolate({"services": {}, "volumes": {"d": {"external": True}}}, "v1")
+    assert isolate({"services": {"a": {"privileged": True}}}, "v1")
+
+
+SERVER = (
+    "import http.server, sys\n"
+    "class H(http.server.BaseHTTPRequestHandler):\n"
+    "    def do_GET(self):\n"
+    "        self.send_response(500 if self.path == '/health' and CODE else 200); self.end_headers()\n"
+    "http.server.HTTPServer(('0.0.0.0', 8000), H).serve_forever()\n"
+)
+
+
+@pytest.mark.parametrize("source, expected", [
+    ("CODE = 0\n" + SERVER, "ok"), ("CODE = 1\n" + SERVER, "GET /health -> 500"), ("raise SystemExit('roto')", "roto"),
+])
+def test_compose_really_runs(tmp_path, source, expected):
+    import subprocess
+
+    from harness.verification.stack import run_stack
+
+    base = "python:3.12-slim"
+    if subprocess.run(["docker", "image", "inspect", base], capture_output=True).returncode:
+        pytest.skip(f"falta {base}")
+    root = write(tmp_path / "p", {
+        "compose.yml": "services:\n  api:\n    build: .\n    container_name: fijo\n    ports: ['${PORT}:8000']\n",
+        ".env.example": "PORT=5432\n",
+        "Dockerfile": f"FROM {base}\nCOPY s.py /s.py\nCMD [\"python\", \"-u\", \"/s.py\"]\n",
+        "s.py": source,
+    })
+    verifier = Verifier(LocalRuntime(root))
+    verifier.deadline = float("inf")
+    run_stack(root, root / "compose.yml", verifier.report, verifier._checkpoint, verifier._probe_when_ready)
+    check = verifier.report.checks[0]
+    assert check.status == ("ok" if expected == "ok" else "fail"), check.detail
+    assert expected == "ok" or expected in check.detail
+    left = subprocess.run(["docker", "ps", "-aq", "--filter", "name=factorie-verify-"], capture_output=True, text=True)
+    assert left.stdout == ""
