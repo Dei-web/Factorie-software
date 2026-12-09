@@ -1,11 +1,15 @@
-"""Verifica un proyecto ejecutándolo: lo instala limpio, pasa sus pruebas y arranca sus aplicaciones.
+"""Verifica un proyecto ejecutándolo en su máquina: lo instala limpio, pasa sus pruebas, arranca sus
+aplicaciones y levanta su Docker Compose.
 
-Todo ocurre donde corre el proyecto (su contenedor) y sobre una copia temporal, sin el `.venv` ni el
-`node_modules` del agente: que «en su entorno funcione» es justo lo que no basta. El proyecto no se
-modifica. Lo que no se puede comprobar se informa como «sin verificar», nunca como correcto.
+Instalación, pruebas y arranque usan una copia temporal sin el `.venv` ni el `node_modules` del agente: que
+«en su entorno funcione» es justo lo que no basta. Las bases de datos y demás servicios son los del Compose
+real del proyecto, que se levanta con su nombre y se deja en marcha. Lo que no se puede comprobar se informa
+como «sin verificar», nunca como correcto.
 """
 
 import ast
+import fcntl
+import hashlib
 import json
 import re
 import shlex
@@ -16,15 +20,14 @@ import tomllib
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
-from urllib.parse import urlsplit
 
 from harness.config.agent_config import FactorieConfig, TerminalPolicy
-from harness.execution.runtime import DockerRuntime, LocalRuntime, Runtime
+from harness.execution.machine import Machine
 from harness.policies.hooks import evaluate_command
 from harness.verification.compose import Stack, check_stacks, example_env
 from harness.verification.files import read, walk
 from harness.verification.report import Report
-from harness.verification.stack import run_stack
+from harness.verification.stack import run_stack, start_services
 
 TOTAL_SECONDS = 30 * 60
 STACK_SECONDS = 25 * 60
@@ -37,12 +40,12 @@ FIRST_PORT = 18100
 
 _ASGI = {"FastAPI", "Starlette", "Litestar", "Quart"}
 _FACTORY = re.compile(r"(create|make|build|get)_(app|application)")
-# La descarga falló por la red del contenedor, no por el proyecto.
+# La descarga falló por la red, no por el proyecto.
 _NETWORK = re.compile(
     r"dns error|failed to lookup address|tunnel error|403 Forbidden|ENOTFOUND|EAI_AGAIN|ECONNREFUSED .*registry"
     r"|Could not connect to proxy|error sending request", re.I,
 )
-# Falta un servicio externo (base de datos, cola…) que aquí no se puede ofrecer.
+# Falta un servicio externo (base de datos, cola…) que no está en marcha.
 _BACKEND = re.compile(
     r"ConnectionRefusedError|Connection refused|could not translate host name|Name or service not known"
     r"|Temporary failure in name resolution|ECONNREFUSED", re.I,
@@ -67,18 +70,17 @@ class Unit:
 class Verifier:
     def __init__(
         self,
-        runtime: Runtime,
+        machine: Machine,
         terminal: TerminalPolicy | None = None,
-        registry: bool = False,
         should_stop: Callable[[], bool] = lambda: False,
-        run_compose: bool = False,
+        run_compose: bool = True,
     ):
-        self.runtime = runtime
-        self.root = Path(runtime.workdir).resolve()
+        self.machine = machine
+        self.root = Path(machine.workdir).resolve()
         self.terminal = terminal or TerminalPolicy()
-        self.registry = registry
         self.should_stop = should_stop
         self.run_compose = run_compose
+        self.ports: dict[str, dict[int, int]] = {}
         self.report = Report()
         self.copy = ""
         self.deadline = 0.0
@@ -100,7 +102,7 @@ class Verifier:
             return -1, blocked
         exports = " ".join(f"{k}={shlex.quote(v)}" for k, v in (env or {}).items())
         try:
-            result = self.runtime.run(
+            result = self.machine.run(
                 f"cd {self._in_copy(path)} && {'env ' + exports + ' ' if exports else ''}{command} 2>&1",
                 timeout=max(5, min(timeout, self.deadline - time.monotonic())),
             )
@@ -135,11 +137,25 @@ class Verifier:
         if not files:
             return self.report
         self._syntax(files)
-        stacks = check_stacks(self.root, files, self.registry, self.report, self.run_compose)
+        stacks = check_stacks(self.root, files, True, self.report, self.run_compose)
+        self._services(stacks)
         self._packages(files, stacks)
         if self.run_compose:
             self._compose(stacks)
         return self.report
+
+    def _services(self, stacks: list[Stack]) -> None:
+        """Base de datos, Redis… del Compose del proyecto, para que migraciones y pruebas los usen."""
+        if not stacks or self._blocked("docker compose up -d"):
+            return
+        self.deadline = time.monotonic() + TOTAL_SECONDS
+        for stack in stacks:
+            try:
+                self.ports |= start_services(self.root, stack, self.report, self._checkpoint)
+            except (TimeoutError, subprocess.TimeoutExpired):
+                self.report.add(f"Servicios de {self._name(stack.file)}", "skip", "se agotó el tiempo")
+            except (OSError, ValueError) as error:
+                self.report.add(f"Servicios de {self._name(stack.file)}", "skip", f"no se pudo usar Docker: {error}")
 
     def _compose(self, stacks: list[Stack]) -> None:
         self.deadline = time.monotonic() + STACK_SECONDS
@@ -149,7 +165,7 @@ class Verifier:
                 # Construir tarda minutos: primero lo que ya se sabe que está mal.
                 self.report.add(name, "skip", "se probará cuando pase lo anterior")
                 continue
-            blocked = self._blocked("docker compose up --build")
+            blocked = self._blocked("docker compose up -d --build")
             if blocked:
                 self.report.add(name, "skip", blocked)
                 continue
@@ -164,13 +180,13 @@ class Verifier:
         limit = time.monotonic() + START_SECONDS
         while True:
             self._checkpoint()
-            code, body = LocalRuntime(self.root).fetch(base + "/", timeout=3)
+            code, body = self.machine.fetch(base + "/", timeout=3)
             if code is not None:
-                return self._probe(base, LocalRuntime(self.root).fetch)
+                return self._probe(base)
+            if not re.search(r"refused", body):
+                return []  # responde, pero no habla HTTP (base de datos, gRPC…)
             if time.monotonic() > limit:
-                # Otros errores son de un puerto que no habla HTTP (gRPC, métricas…).
-                refused = re.match(r"URLError.*(refused|reset)|Connection|RemoteDisconnected", body)
-                return ["el puerto publicado no responde"] if refused else []
+                return ["el puerto publicado no responde"]
             time.sleep(1)
 
     def _packages(self, files: list[Path], stacks: list[Stack]) -> None:
@@ -180,7 +196,7 @@ class Verifier:
             return
         try:
             # Con `tar` y no `cp`: hay que dejar fuera los entornos del agente.
-            made = self.runtime.run(
+            made = self.machine.run(
                 "d=$(mktemp -d /tmp/factorie-verify.XXXXXX) && tar -cf - --exclude=.venv --exclude=venv "
                 "--exclude=node_modules --exclude=.git --exclude=__pycache__ --exclude=target . "
                 '| tar -xf - -C "$d" && printf %s "$d"',
@@ -191,9 +207,8 @@ class Verifier:
                 self.copy = ""
                 self.report.add("Copia limpia del proyecto", "skip", made.stderr or "no se pudo crear")
                 return
-            backends = self._start_backends(stacks, units)
             for unit in units:
-                self._python(unit, stacks, backends)
+                self._python(unit, stacks)
             for manifest in others:
                 self._other(manifest)
         except TimeoutError:
@@ -202,7 +217,7 @@ class Verifier:
             )
         finally:
             if self.copy:
-                self.runtime.run(f"rm -rf {shlex.quote(self.copy)}", timeout=120)
+                self.machine.run(f"rm -rf {shlex.quote(self.copy)}", timeout=120)
         if not any(u.tests for u in units) and any(u.apps for u in units):
             self.report.add("Pruebas automáticas", "fail", "El proyecto tiene aplicaciones pero ninguna prueba.")
 
@@ -261,15 +276,15 @@ class Verifier:
                     owner(file).apps.append((file, variable, kind))
         return [u for _, u in sorted(units.items()) if u.tests or u.apps]
 
-    def _python(self, unit: Unit, stacks: list[Stack], backends: dict[str, str]) -> None:
+    def _python(self, unit: Unit, stacks: list[Stack]) -> None:
         name = self._name(unit.path)
         if unit.sync:
             code, output = self._exec(unit.path, unit.sync, INSTALL_SECONDS)
             if not self._record(f"Instalar {name} desde cero", unit.sync, code, output):
                 self.report.add(f"Pruebas y arranque de {name}", "skip", "no se pudo instalar")
                 return
-        env = self._environment(unit, stacks, backends)
-        self._migrations(unit, env, backends)
+        env = self._environment(unit, stacks)
+        self._migrations(unit, env, stacks)
         if unit.tests:
             # En un monorepo lo habitual es que el código compartido cuelgue de la raíz.
             folders = sorted({shlex.quote(str(t.parent.relative_to(unit.path))) for t in unit.tests})
@@ -277,7 +292,7 @@ class Verifier:
             code, output = self._exec(unit.path, command, TEST_SECONDS, {"PYTHONPATH": self.copy, **env})
             self._record_tests(f"Pruebas de {name}", command, code, output, r"(\d+) passed")
         for app in unit.apps[:MAX_APPS]:
-            self._app(unit, app, env, backends)
+            self._app(unit, app, env)
 
     def _record_tests(self, name: str, command: str, code: int | None, output: str, passed: str) -> None:
         last = next((line for line in reversed(output.splitlines()) if line.strip()), "")
@@ -288,17 +303,28 @@ class Verifier:
         else:
             self._record(name, command, code, output)
 
-    def _migrations(self, unit: Unit, env: dict[str, str], backends: dict[str, str]) -> None:
+    def _migrations(self, unit: Unit, env: dict[str, str], stacks: list[Stack]) -> None:
         if not (unit.path / "alembic.ini").is_file():
             return
         name, command = f"Migraciones de {self._name(unit.path)}", f"{unit.prefix}alembic upgrade head"
-        if "postgres" not in backends and "postgres" in json.dumps(env) + read(unit.path / "alembic.ini"):
-            self.report.add(name, "skip", "no hay PostgreSQL disponible en este entorno")
+        env = {"PYTHONPATH": self.copy, **env}
+        # Si la URL está en `alembic.ini` con el nombre del servicio de Compose, se apunta al puerto publicado.
+        for old, new in self._addresses():
+            pattern = re.escape(old).replace("#", "\\#")
+            self._exec(unit.path, f"sed -i -E 's#([/@]){pattern}([:/?]|$)#\\1{new}\\2#g' alembic.ini", 20)
+        code, output = self._exec(unit.path, command, 120, env)
+        if code == 0:
+            # Un `env.py` que se traga los errores también termina con código 0.
+            check = f"{unit.prefix}alembic current"
+            code, output = self._exec(unit.path, check, 60, env)
+            if code == 0 and "(head)" not in output:
+                code, output = 1, "`alembic upgrade head` terminó sin error, pero NO aplicó las migraciones:\n" + output
+        if code not in (0, None) and re.search(r"name resolution|Name or service not known|getaddrinfo", output):
+            self.report.add(name, "skip", "apunta a un servidor que aquí no existe\n" + output, command)
             return
-        code, output = self._exec(unit.path, command, 120, {"PYTHONPATH": self.copy, **env})
         self._record(name, command, code, output)
 
-    def _app(self, unit: Unit, app: tuple[Path, str, str], env: dict[str, str], backends: dict[str, str]) -> None:
+    def _app(self, unit: Unit, app: tuple[Path, str, str], env: dict[str, str]) -> None:
         file, variable, kind = app
         name = f"Arrancar {self._name(file)}"
         env = {"PYTHONPATH": self.copy, **env}
@@ -327,8 +353,8 @@ class Verifier:
                 return
             first_error = first_error if first_error[0] else (command, log)
         command, log = first_error
-        external = _BACKEND.search(log) and not backends
-        detail = "necesita un servicio externo que aquí no hay\n" if external else "No llegó a arrancar.\n"
+        external = _BACKEND.search(log) and not self.ports
+        detail = "necesita un servicio externo que no está en marcha\n" if external else "No llegó a arrancar.\n"
         self.report.add(name, "skip" if external else "fail", detail + log, command)
 
     def _serve(self, cwd: Path, command: str, env: dict[str, str]) -> tuple[bool, list[str], str]:
@@ -336,13 +362,13 @@ class Verifier:
         base = f"http://127.0.0.1:{self.port}"
         problems: list[str] = []
         with tempfile.TemporaryFile() as log:
-            server = self.runtime.start_server(f"cd {self._in_copy(cwd)} && exec env {exports} {command}", log)
+            server = self.machine.start_server(f"cd {self._in_copy(cwd)} && exec env {exports} {command}", log)
             ready = False
             try:
                 limit = time.monotonic() + START_SECONDS
                 while time.monotonic() < limit and server.poll() is None:
                     self._checkpoint()
-                    if self.runtime.fetch(base + "/", timeout=2)[0] is not None:
+                    if self.machine.fetch(base + "/", timeout=2)[0] is not None:
                         ready = True
                         break
                     time.sleep(0.5)
@@ -354,12 +380,11 @@ class Verifier:
             output = log.read().decode("utf-8", "replace")[-6000:]
         return ready, problems, output.replace(self.copy, str(self.root))
 
-    def _probe(self, base: str, fetch=None) -> list[str]:
+    def _probe(self, base: str) -> list[str]:
         """Pide las rutas GET sin parámetros: ninguna debe dar un error interno."""
         paths = ["/", "/health"]
-        local = fetch is not None
-        fetch = fetch or self.runtime.fetch
-        # `fetch` recorta el cuerpo: el esquema se resume donde corre el proyecto.
+        fetch = self.machine.fetch
+        # `fetch` recorta el cuerpo: el esquema se resume en la máquina.
         script = (
             "import json,sys,urllib.request as u\n"
             "s=json.load(u.build_opener(u.ProxyHandler({})).open(sys.argv[1]+'/openapi.json',timeout=10))\n"
@@ -369,8 +394,7 @@ class Verifier:
         problems = []
         code, _ = fetch(base + "/openapi.json", timeout=10)
         if code == 200:
-            runner = LocalRuntime(self.root) if local else self.runtime
-            result = runner.run(f"python3 -c {shlex.quote(script)} {base}", timeout=30)
+            result = self.machine.run(f"python3 -c {shlex.quote(script)} {base}", timeout=30)
             try:
                 paths += [p for p in json.loads(result.stdout) if p not in paths]
             except ValueError:
@@ -385,54 +409,30 @@ class Verifier:
                 problems.append(f"GET {path} -> {code or 'sin respuesta'} {body[:300]}")
         return problems
 
-    # --------------------------------------------------------- base de datos y entorno
-    def _start_backends(self, stacks: list[Stack], units: list[Unit]) -> dict[str, str]:
-        """PostgreSQL y Redis reales dentro del contenedor, con el usuario y la base del proyecto."""
-        if self.runtime.mode != "docker":
-            return {}  # en el host podría haber bases de datos de verdad: no se toca nada
-        envs = [s.env for stack in stacks for s in stack.services.values()]
-        envs += [example_env(folder) for folder in {self.root, *(u.path for u in units)}]
-        images = " ".join(s.image for stack in stacks for s in stack.services.values())
-        text = json.dumps(envs)
-        ready: dict[str, str] = {}
+    # ------------------------------------------------------------------------- entorno
+    def _addresses(self) -> list[tuple[str, str]]:
+        """(servicio:puerto, 127.0.0.1:puerto publicado) de los servicios del Compose en marcha."""
+        pairs = []
+        for service, ports in self.ports.items():
+            for target, published in ports.items():
+                pairs.append((f"{service}:{target}", f"127.0.0.1:{published}"))
+        return sorted(pairs, key=lambda pair: -len(pair[0]))
 
-        databases = {
-            (e.get("POSTGRES_USER") or "postgres", e.get("POSTGRES_DB") or e.get("POSTGRES_USER") or "postgres")
-            for stack in stacks for s in stack.services.values() if "postgres" in s.image
-            for e in [s.env]
-        }
-        for url in re.findall(r"postgres(?:ql)?(?:\+\w+)?://[^\s\"'\\]+", text):
-            try:
-                parts = urlsplit(url)
-                databases.add((parts.username or "postgres", parts.path.strip("/") or parts.username or "postgres"))
-            except ValueError:
-                continue
-        for user, database in sorted(databases):
-            if not all(re.fullmatch(r"[A-Za-z_][\w-]{0,62}", v) for v in (user, database)):
-                continue
-            result = self.runtime.run(f"factorie-postgres --fresh {user} {database}", timeout=90)
-            if result.returncode == 0:
-                ready["postgres"] = "127.0.0.1"
-        if "redis" in images or "redis://" in text:
-            started = "redis-cli ping 2>/dev/null | grep -q PONG || redis-server --daemonize yes --bind 127.0.0.1 --save '' >/dev/null"
-            if self.runtime.run(started, timeout=30).returncode == 0:
-                ready["redis"] = "127.0.0.1"
-        return ready
-
-    def _environment(self, unit: Unit, stacks: list[Stack], backends: dict[str, str]) -> dict[str, str]:
-        """Variables del servicio en Compose (o de ``.env.example``) apuntando a este contenedor."""
-        if self.runtime.mode != "docker":
-            return {}
+    def _environment(self, unit: Unit, stacks: list[Stack]) -> dict[str, str]:
+        """Variables del servicio en Compose (o de ``.env.example``), apuntando a los puertos publicados."""
         env = example_env(self.root) | example_env(unit.path)
-        hosts = set()
         for stack in stacks:
-            hosts |= set(stack.services)
             for service in stack.services.values():
                 if unit.path in {service.context, service.dockerfile.parent if service.dockerfile else None}:
                     env |= service.env
-        for host in sorted(hosts, key=len, reverse=True):
-            pattern = re.compile(rf"(?<=[/@]){re.escape(host)}(?=[:/]|$)")
-            env = {k: "127.0.0.1" if v == host else pattern.sub("127.0.0.1", v) for k, v in env.items()}
+        for old, new in self._addresses():
+            host = old.split(":")[0]
+            pattern = re.compile(rf"(?<=[/@]){re.escape(old)}(?=[/?]|$)")
+            # `DB_HOST=postgres` suelto (no `POSTGRES_USER=postgres`, que es otra cosa).
+            env = {
+                k: "127.0.0.1" if v == host and re.search(r"HOST|SERVER|ADDR", k) else pattern.sub(new, v)
+                for k, v in env.items()
+            }
         return {k: v for k, v in env.items() if k not in {"PATH", "HOME", "PYTHONPATH", "LD_PRELOAD"}}
 
     # ------------------------------------------------------------------------- otros
@@ -445,7 +445,7 @@ class Verifier:
             tool, commands, passed = "go", ["go build ./...", "go test ./..."], r"^ok\s"
         else:
             tool, commands, passed = "cargo", ["cargo build", "cargo test"], r"[1-9]\d* passed"
-        if self.runtime.run(f"command -v {tool}", timeout=20).returncode != 0:
+        if self.machine.run(f"command -v {tool}", timeout=20).returncode != 0:
             self.report.add(f"Compilar y probar {name} ({tool})", "skip", f"`{tool}` no está instalado en este entorno")
             return
         build, test = commands
@@ -472,28 +472,21 @@ class Verifier:
             self._record("Pruebas de " + name, "npm test", code, output)
 
 
-def verify(runtime: Runtime, config: FactorieConfig, should_stop: Callable[[], bool] = lambda: False) -> Report:
-    """Verifica según el modo de ejecución.
-
-    En modo ``local`` el agente trabaja en la máquina del usuario, pero las pruebas siguen yendo a un
-    contenedor: en el host usarían por error las bases de datos de otros proyectos. Lo que sí se hace en
-    el host es levantar el Compose, con recursos propios.
-    """
-    online = config.sandbox.network != "none"
-    if runtime.mode == "docker":
-        return Verifier(runtime, config.terminal, online, should_stop).run()
-    try:
-        isolated = DockerRuntime(runtime.workdir, config.sandbox.model_copy(update={"mode": "docker"}))
-        started = isolated.ensure()
-    except (RuntimeError, OSError, subprocess.SubprocessError) as error:
-        report = Report()
-        report.add("Verificación automática", "skip", f"necesita Docker para no tocar tus bases de datos: {error}")
-        return report
-    try:
-        return Verifier(isolated, config.terminal, online, should_stop, run_compose=True).run()
-    finally:
-        if started:
-            isolated.stop()
+def verify(machine: Machine, config: FactorieConfig, should_stop: Callable[[], bool] = lambda: False) -> Report:
+    """Verifica el proyecto en su máquina. Dos verificaciones del mismo proyecto no se pisan: la segunda espera."""
+    digest = hashlib.sha1(str(Path(machine.workdir).resolve()).encode()).hexdigest()[:12]
+    with open(Path(tempfile.gettempdir()) / f"factorie-verify-{digest}.lock", "w") as lock:
+        while True:
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                if should_stop():
+                    report = Report()
+                    report.add("Verificación automática", "skip", "detenida mientras esperaba a otra verificación")
+                    return report
+                time.sleep(1)
+        return Verifier(machine, config.terminal, should_stop).run()
 
 
 def _find_apps(source: str) -> list[tuple[str, str]]:

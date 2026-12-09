@@ -139,7 +139,7 @@ test para que pase.
    `server_check`, revisa interfaces con `screenshot`.
 3. Si un test existente está mal (no el código), dilo y justifícalo.
 4. Backend: que pasen los tests no basta. Instala desde cero, arranca CADA servicio, aplica las
-   migraciones en PostgreSQL real y prueba su API por HTTP: alta, consulta, datos inválidos,
+   migraciones en la base de datos del Compose del proyecto y prueba su API por HTTP: alta, consulta, datos inválidos,
    recurso inexistente y, si hay varios servicios, el flujo entre ellos.
 5. Cierra con `verify_project`. Si falla, tu estado es FAIL. Solo es PASS lo que has ejecutado: lo demás
    es «sin verificar», con el motivo. Prueba literalmente los comandos que se le darán al usuario.

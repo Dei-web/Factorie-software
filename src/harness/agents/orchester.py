@@ -9,7 +9,7 @@ Las tareas en segundo plano de strands-harness están desactivadas: con ellas ``
 instante, el orquestador sigue sin esperar el informe y las aprobaciones/preguntas del hijo no le
 llegan como interrupción. Aquí cada delegación es síncrona.
 
-Los especialistas se crean bajo demanda en cada llamada a ``subagent`` con el mismo sandbox del
+Los especialistas se crean bajo demanda en cada llamada a ``subagent`` en la misma máquina que el
 proyecto y los mismos hooks (tracer + políticas de terminal), así el panel ve el flujo completo y
 las reglas de terminal les aplican igual.
 """
@@ -30,7 +30,7 @@ from strands_harness.tools.subagent import (
 
 from harness.config.agent_config import FactorieConfig, load_config
 from harness.config.models import build_model
-from harness.execution.runtime import DockerRuntime, Runtime
+from harness.execution.machine import Machine
 from harness.mcps.configured import build_mcp_client
 from harness.policies.hooks import PolicyHooks
 from harness.policies.progress import ProgressGuard
@@ -98,73 +98,56 @@ def _plugins(todos: bool) -> list[str]:
     return ["todos", "environment"] if todos else ["environment"]
 
 
-LOCAL_NOTE = """
+MACHINE_NOTE = """
 
 # Entorno de ejecución
-- Trabajas en la máquina del usuario, con su red y su Docker. Puedes usar `docker compose up -d --build` para \
-construir y levantar el proyecto: hazlo y comprueba `docker compose ps`, los logs y sus rutas HTTP.
+- Trabajas directamente en la máquina del usuario, con su terminal, su red y su Docker, como un desarrollador. \
+Construye y levanta el proyecto con `docker compose up -d --build` y compruébalo con `docker compose ps`, \
+`docker compose logs` y llamadas HTTP a sus puertos.
 - Si una imagen da `not found`, la etiqueta no existe: corrígela en el Compose. No es un problema de red.
 - Hay otros proyectos del usuario en marcha. No pares, borres ni modifiques sus contenedores, volúmenes, bases \
 de datos o archivos: actúa solo sobre el WORKDIR y el Compose de este proyecto.
 - Antes de publicar un puerto mira cuáles están ocupados (`ss -ltn`). Si hay conflicto, cambia el de ESTE \
 proyecto con su variable en `.env`.
-- Nunca ejecutes pruebas ni migraciones contra una base de datos que no haya creado este proyecto: lo que \
-escucha en localhost:5432 puede ser de otro. Usa la URL de la base de su Compose.
+- La configuración (URL de la base de datos, de Redis, puertos…) se lee de variables de entorno, con un valor por \
+defecto para desarrollo. Nunca fijes en el código `localhost` ni el nombre de un servicio de Compose: el mismo \
+código debe funcionar dentro de Compose y desde la terminal.
+- Las pruebas y migraciones van contra la base de datos del Compose de este proyecto, por su puerto publicado. \
+Nunca contra otra: lo que escucha en localhost:5432 puede ser de otro proyecto.
+- Para verificar usa la herramienta `verify_project`, nunca el código de Factorie-IA desde la terminal.
 - Sin `sudo` ni instalaciones globales."""
 
 
-def runtime_note(runtime: Runtime) -> str:
+def machine_note(machine: Machine) -> str:
     """Lo que el agente debe saber del sitio donde se ejecutan sus comandos."""
-    if not isinstance(runtime, DockerRuntime):
-        return LOCAL_NOTE
-    network = {
-        "open": "Hay acceso a Internet.",
-        "none": "No hay red: no puedes instalar dependencias ni descargar nada.",
-        "controlled": (
-            "Solo hay salida HTTPS a estos dominios: " + ", ".join(runtime.policy.allowed_domains) + ". "
-            "El resto da error 403 o no resuelve: no insistas ni intentes rodearlo; si uno es imprescindible, "
-            "di en tu respuesta cuál falta para que el usuario lo autorice."
-        ),
-    }[runtime.policy.network]
-    return (
-        "\n\n# Entorno de ejecución\n"
-        "- Todo se ejecuta en un contenedor Linux propio del proyecto, con Python 3.12, uv, Node 24, npm, git y "
-        "Chromium (`/usr/bin/chromium`, con `--no-sandbox`). No tienes root ni `apt`: instala dependencias con uv "
-        "o npm.\n"
-        f"- {network}\n"
-        "- Hay PostgreSQL y Redis reales para probar, aunque no Docker. `factorie-postgres USUARIO BASE` arranca "
-        "PostgreSQL en 127.0.0.1:5432 (sin contraseña) y crea ese usuario y esa base; Redis: "
-        "`redis-server --daemonize yes --bind 127.0.0.1`. Úsalos para migraciones y pruebas de integración.\n"
-        "- Solo persiste con seguridad lo que está en el WORKDIR.\n"
-        "- Un `.venv` o `node_modules` creado fuera del contenedor puede no funcionar: recréalo."
-    )
+    return MACHINE_NOTE
 
 
 def create_orchestrator(
-    session_manager, runtime: Runtime, storage=None, hooks=None, config=None, mode=None, single_todos=True,
+    session_manager, machine: Machine, storage=None, hooks=None, config=None, mode=None, single_todos=True,
     print_output=True,
 ):
     config = config or load_config()
     mode = mode or (config.team.mode if config.team.mode != "auto" else "single")
     # Se reenvían a los subagentes: el panel ve todo el flujo y las políticas les aplican igual.
-    all_hooks = [*(hooks or []), PolicyHooks(config, runtime), RetryOnLoop(), ProgressGuard()]
+    all_hooks = [*(hooks or []), PolicyHooks(config, machine), RetryOnLoop(), ProgressGuard()]
     command_tools = [
-        make_command_tool(spec, runtime, config.terminal) for spec in config.command_tools if spec.enabled
+        make_command_tool(spec, machine, config.terminal) for spec in config.command_tools if spec.enabled
     ]
-    mcp_clients = [build_mcp_client(server, runtime) for server in config.mcp_servers if server.enabled]
+    mcp_clients = [build_mcp_client(server, machine) for server in config.mcp_servers if server.enabled]
 
     if mode == "team" and any(s.enabled for s in config.team.specialists.values()):
         return _create_team(
-            config, session_manager, runtime, storage, all_hooks, command_tools, mcp_clients, print_output
+            config, session_manager, machine, storage, all_hooks, command_tools, mcp_clients, print_output
         )
     return _create_single(
-        config, session_manager, runtime, storage, all_hooks, command_tools, mcp_clients, single_todos, print_output
+        config, session_manager, machine, storage, all_hooks, command_tools, mcp_clients, single_todos, print_output
     )
 
 
 # --------------------------------------------------------------------------- agente único
 def _create_single(
-    config, session_manager, runtime, storage, hooks, command_tools, mcp_clients, todos=True, print_output=True
+    config, session_manager, machine, storage, hooks, command_tools, mcp_clients, todos=True, print_output=True
 ):
     flags = config.orchestrator.tools
     builtin_tools: dict = {
@@ -181,24 +164,24 @@ def _create_single(
     if flags.handoff_to_user:
         tools.append(handoff_to_user)
     if flags.screenshot:
-        tools.append(make_screenshot_tool(runtime))
+        tools.append(make_screenshot_tool(machine))
     if flags.server_check:
-        tools.append(make_server_check_tool(runtime))
+        tools.append(make_server_check_tool(machine))
     if config.verification.enabled:
-        tools.append(make_verify_project_tool(runtime, config))
+        tools.append(make_verify_project_tool(machine, config))
     tools += command_tools + mcp_clients
 
     return create_harness(
         name="factorie_agent",
         **_output_options(print_output),
         model=build_model(config.model),
-        instructions=build_instructions(config, runtime.workdir) + runtime_note(runtime),
+        instructions=build_instructions(config, machine.workdir) + machine_note(machine),
         builtin_tools=builtin_tools,
         builtin_plugins=_plugins(todos),
         tools=tools,
         session=session_manager,
         storage=storage,
-        sandbox=runtime.sandbox,
+        sandbox=machine.sandbox,
         hooks=hooks,
         background_tasks=False,
         context_manager=context_manager_option(config),
@@ -212,7 +195,7 @@ def _create_single(
 # ------------------------------------------------------------------------- modo equipo
 def make_specialist_builder(
     config: FactorieConfig,
-    runtime: Runtime,
+    machine: Machine,
     hooks: list,
     command_tools: list,
     mcp_clients: list,
@@ -231,11 +214,11 @@ def make_specialist_builder(
         if "handoff_to_user" in granted:
             tools.append(handoff_to_user)
         if "screenshot" in granted:
-            tools.append(make_screenshot_tool(runtime))
+            tools.append(make_screenshot_tool(machine))
         if "server_check" in granted:
-            tools.append(make_server_check_tool(runtime))
+            tools.append(make_server_check_tool(machine))
         if config.verification.enabled and key in {"coding_agent", "testing_agent"}:
-            tools.append(make_verify_project_tool(runtime, config))
+            tools.append(make_verify_project_tool(machine, config))
         if "command_tools" in granted:
             tools += command_tools
         if "mcp" in granted:
@@ -250,15 +233,15 @@ def make_specialist_builder(
             **_output_options(print_output),
             model=build_model(model_config),
             instructions=build_specialist_prompt(
-                key, specialist.instructions, granted, rules, str(runtime.workdir), config.optimization.prompt_style
+                key, specialist.instructions, granted, rules, str(machine.workdir), config.optimization.prompt_style
             )
-            + runtime_note(runtime),
+            + machine_note(machine),
             # Sin `subagent`: los especialistas no delegan.
             builtin_tools={"*": False, **{name: name in granted for name in _BUILTIN_FILE_TOOLS}},
             # Ya reciben una tarea acotada: la lista de tareas solo si se fuerza en Configuración.
             builtin_plugins=_plugins(config.optimization.todos == "always"),
             tools=tools,
-            sandbox=runtime.sandbox,
+            sandbox=machine.sandbox,
             hooks=hooks,
             background_tasks=False,
             context_manager=context_manager_option(config),
@@ -287,27 +270,30 @@ def make_team_tool(config: FactorieConfig, builder) -> object:
 
 
 def _create_team(
-    config, session_manager, runtime, storage, hooks, command_tools, mcp_clients, print_output=True
+    config, session_manager, machine, storage, hooks, command_tools, mcp_clients, print_output=True
 ):
     enabled = [k for k, s in config.team.specialists.items() if s.enabled]
-    builder = make_specialist_builder(config, runtime, hooks, command_tools, mcp_clients, print_output)
+    builder = make_specialist_builder(config, machine, hooks, command_tools, mcp_clients, print_output)
+    tools = [make_team_tool(config, builder), handoff_to_user]
+    if config.verification.enabled:
+        tools.append(make_verify_project_tool(machine, config))
 
     return create_harness(
         name="orquestador",
         **_output_options(print_output),
         model=build_model(config.model),
         instructions=build_team_orchestrator_prompt(
-            config.team.instructions, enabled, _active_rules(config), str(runtime.workdir), config.optimization.prompt_style
+            config.team.instructions, enabled, _active_rules(config), str(machine.workdir), config.optimization.prompt_style
         )
-        + runtime_note(runtime),
+        + machine_note(machine),
         # El orquestador no escribe código ni ejecuta comandos: solo lee y delega.
         builtin_tools={"*": False, "read": True},
         # El orquestador sí lleva la lista: le sirve para seguir qué agente hace qué.
         builtin_plugins=_plugins(config.optimization.todos != "never"),
-        tools=[make_team_tool(config, builder), handoff_to_user],
+        tools=tools,
         session=session_manager,
         storage=storage,
-        sandbox=runtime.sandbox,
+        sandbox=machine.sandbox,
         hooks=hooks,
         background_tasks=False,
         context_manager=context_manager_option(config),

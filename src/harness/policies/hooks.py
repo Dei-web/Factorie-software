@@ -28,7 +28,7 @@ from harness.config.agent_config import (
     ShellRule,
     TerminalPolicy,
 )
-from harness.execution.runtime import Runtime
+from harness.execution.machine import Machine
 
 APPROVAL_INTERRUPT = "factorie_approval"
 # Fallos seguidos permitidos para una misma llamada idéntica; el siguiente intento se bloquea.
@@ -64,9 +64,9 @@ def _hook_matches(hook: HookRule, tool_name: str, tool_input: Any) -> bool:
 
 
 class PolicyHooks(HookProvider):
-    def __init__(self, config: FactorieConfig, runtime: Runtime):
+    def __init__(self, config: FactorieConfig, machine: Machine):
         self.config = config
-        self.runtime = runtime
+        self.machine = machine
         # (agente, tool, entrada) -> fallos seguidos, para cortar bucles de la misma llamada.
         self._failures: dict[tuple[int, str, str], int] = {}
 
@@ -206,7 +206,7 @@ class PolicyHooks(HookProvider):
 
     def _run(self, hook: HookRule) -> str:
         try:
-            completed = self.runtime.run(hook.command, timeout=120)
+            completed = self.machine.run(hook.command, timeout=120)
             output = (completed.stdout + completed.stderr).strip()
             if len(output) > 6000:
                 output = output[:6000] + "\n… (salida recortada)"

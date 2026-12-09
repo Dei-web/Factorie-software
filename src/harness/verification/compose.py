@@ -1,8 +1,7 @@
 """Comprobaciones de Docker Compose sin construir ni levantar nada (de eso se ocupa ``stack.py``).
 
-Dentro del contenedor del proyecto no hay Docker, y construir en el host ejecutaría código del agente
-fuera del aislamiento. Aun así se detectan los errores más comunes: imágenes que no existen, archivos
-que el Dockerfile copia y no están, y comandos de arranque que apuntan a un módulo inexistente.
+Van antes que construir, que tarda minutos, y explican mejor los errores más comunes: imágenes que no
+existen, archivos que el Dockerfile copia y no están, y comandos de arranque que apuntan a un módulo inexistente.
 """
 
 import json
@@ -20,7 +19,7 @@ from harness.verification.files import read
 from harness.verification.report import Report
 
 NAMES = ("compose.yaml", "compose.yml", "docker-compose.yaml", "docker-compose.yml")
-# Solo Docker Hub: el nombre lo escribe el agente y la consulta sale del host, no del contenedor.
+# Solo Docker Hub: el nombre lo escribe el agente.
 _HUB_IMAGE = re.compile(r"[a-z0-9_-]+(?:/[a-z0-9._-]+)?(?::[A-Za-z0-9._-]{1,128})?")
 _VARIABLE = re.compile(r"\$\$|\$\{(\w+)(?:(:?[-?+])([^}]*))?\}|\$(\w+)")
 
@@ -168,8 +167,8 @@ def check_images(root: Path, stacks: list[Stack], bases: set[str], allowed: bool
     if missing:
         report.add(
             "Imágenes de Docker", "fail",
-            "Estas imágenes NO existen en Docker Hub (comprobado desde fuera del contenedor; no es un problema de "
-            "red): " + ", ".join(missing) + ". Usa una etiqueta publicada, con la versión completa (p. ej. X.Y.Z).",
+            "Estas imágenes NO existen en Docker Hub (no es un problema de red): " + ", ".join(missing)
+            + ". Usa una etiqueta publicada, con la versión completa (p. ej. X.Y.Z).",
         )
     elif not unknown:
         report.add("Imágenes de Docker", "ok", f"{len(images)} existen en Docker Hub")
@@ -301,7 +300,7 @@ def check_stacks(
     if stacks and not will_run:
         report.add(
             "Levantar el stack con Docker Compose", "skip",
-            "no hay Docker dentro del contenedor: pruébalo con `docker compose up --build`",
+            "la verificación no levanta el Compose: pruébalo con `docker compose up -d --build`",
         )
     return stacks
 

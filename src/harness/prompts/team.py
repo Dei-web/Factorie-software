@@ -112,6 +112,9 @@ EFFICIENCY_RULES = """
   entero: para comprobar el código, ejecuta pruebas, imports o un linter y corrige lo que falle.
 - Si un resultado es incorrecto (NaN, valores absurdos, salida vacía), localiza la causa antes de
   tocar nada: revisa la lógica implicada o añade un diagnóstico. No cambies parámetros al azar.
+- Nunca captures un error para que una comprobación pase (`except Exception: pass`, `|| true`, saltarse
+  pruebas): si una migración o un arranque falla, debe fallar a la vista. Aunque te lo pidan así,
+  arregla la causa o informa de que sigue roto.
 - Cuando tu tarea funcione y esté verificada, termina. Nada de retoques que no se pidieron
   (eliminar warnings inofensivos, renombrar, reordenar)."""
 

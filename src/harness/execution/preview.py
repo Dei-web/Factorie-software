@@ -1,18 +1,8 @@
-"""Abre en tu navegador un servidor que corre dentro del contenedor de un proyecto.
+"""Arranca desde el panel la app de un proyecto en su máquina y la sigue: estado, registro y URL."""
 
-    uv run harness-preview <proyecto> 'uv run uvicorn main:app --port 8000'
-    uv run harness-preview <proyecto> --port 5173 'npm run dev'
-
-Sin comando, solo conecta con un servidor que ya esté en marcha. El contenedor no publica puertos
-(en red controlada ni siquiera tiene red): cada conexión pasa por un ``docker exec``.
-"""
-
-import argparse
 import asyncio
-import contextlib
 import json
 import re
-import sys
 import tempfile
 import time
 from collections import defaultdict
@@ -20,56 +10,17 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import IO, Any
 
-from harness.config.agent_config import load_config
-from harness.config.settings import GENERATED_PROJECTS_DIR
-from harness.execution.policy import RuntimePolicy
-from harness.execution.runtime import DockerRuntime, ServerProcess, open_container
+from harness.execution.machine import Machine, MachineConfig, ServerProcess, open_machine
 
 _MAX_LOG = 5 * 1024 * 1024
 
 
-async def _copy(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
-    with contextlib.suppress(ConnectionError):
-        while data := await reader.read(65536):
-            writer.write(data)
-            await writer.drain()
-        if writer.can_write_eof():
-            writer.write_eof()
-
-
-async def start_bridge(runtime: DockerRuntime, port: int, listen: int = 0) -> asyncio.Server:
-    """Servidor en 127.0.0.1 que reenvía a ``localhost:port`` del contenedor."""
-    command = runtime.service_command(["socat", "-", f"TCP:localhost:{port}"], {})
-
-    async def handle(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
-        process = await asyncio.create_subprocess_exec(
-            *command,
-            stdin=asyncio.subprocess.PIPE,
-            stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.DEVNULL,
-        )
-        assert process.stdin is not None and process.stdout is not None
-        upload = asyncio.create_task(_copy(reader, process.stdin))
-        try:
-            await _copy(process.stdout, writer)
-        finally:
-            upload.cancel()
-            with contextlib.suppress(ProcessLookupError):
-                process.kill()
-            await process.wait()
-            writer.close()
-
-    return await asyncio.start_server(handle, "127.0.0.1", listen)
-
-
-# ------------------------------------------------------------------------- panel web
 @dataclass
 class Preview:
-    runtime: DockerRuntime
+    machine: Machine
     command: str
     port: int
     process: ServerProcess
-    bridge: asyncio.Server
     log: IO[bytes]
     started_at: float = field(default_factory=time.time)
     ready: bool = False
@@ -85,7 +36,7 @@ class Preview:
             "port": self.port,
             "state": "exited" if exit_code is not None else "ready" if self.ready else "starting",
             "exit_code": exit_code,
-            "url": f"http://localhost:{self.bridge.sockets[0].getsockname()[1]}" if self.bridge.sockets else None,
+            "url": f"http://localhost:{self.port}",
             "started_at": self.started_at,
             "log": re.sub(r"\x1b\[[0-9;?]*[A-Za-z]", "", text),
         }
@@ -98,15 +49,14 @@ class PreviewManager:
         self._items: dict[Path, Preview] = {}
         self._locks: defaultdict[Path, asyncio.Lock] = defaultdict(asyncio.Lock)
 
-    async def start(self, workdir: Path, policy: RuntimePolicy, command: str, port: int) -> None:
+    async def start(self, workdir: Path, config: MachineConfig, command: str, port: int) -> None:
         async with self._locks[workdir]:
             await self._stop(workdir)
-            runtime = await asyncio.to_thread(open_container, workdir, policy)
+            machine = open_machine(workdir, config)
             # Modo «a»: permite recortar el archivo mientras el servidor sigue escribiendo al final.
             log = tempfile.TemporaryFile("a+b")
-            process = await asyncio.to_thread(runtime.start_server, command, log)
-            bridge = await start_bridge(runtime, port)
-            preview = Preview(runtime, command, port, process, bridge, log)
+            process = await asyncio.to_thread(machine.start_server, command, log)
+            preview = Preview(machine, command, port, process, log)
             preview.monitor = asyncio.create_task(self._watch(preview))
             self._items[workdir] = preview
 
@@ -114,12 +64,11 @@ class PreviewManager:
     async def _watch(preview: Preview) -> None:
         while preview.process.poll() is None:
             if not preview.ready:
-                status, _ = await asyncio.to_thread(preview.runtime.fetch, f"http://localhost:{preview.port}/", 2)
+                status, _ = await asyncio.to_thread(preview.machine.fetch, f"http://localhost:{preview.port}/", 2)
                 preview.ready = status is not None
             if preview.log.seek(0, 2) > _MAX_LOG:
                 preview.log.truncate(0)
             await asyncio.sleep(1)
-        preview.bridge.close()
 
     async def _stop(self, workdir: Path) -> None:
         preview = self._items.pop(workdir, None)
@@ -127,9 +76,7 @@ class PreviewManager:
             return
         if preview.monitor is not None:
             preview.monitor.cancel()
-        preview.bridge.close()
         await asyncio.to_thread(preview.process.stop)
-        await asyncio.to_thread(preview.runtime.kill_all)
         preview.log.close()
 
     async def stop(self, workdir: Path) -> None:
@@ -177,47 +124,3 @@ def suggest_command(workdir: Path) -> dict[str, Any] | None:
     if (workdir / "index.html").is_file():
         return {"command": "python3 -m http.server 8000", "port": 8000}
     return None
-
-
-# ------------------------------------------------------------------------------- CLI
-async def _serve(runtime: DockerRuntime, port: int, listen: int, command: str | None) -> None:
-    process = runtime.start_server(command, sys.stdout.buffer) if command else None
-    try:
-        server = await start_bridge(runtime, port, listen)
-        print(f"{runtime.workdir.name} · http://localhost:{server.sockets[0].getsockname()[1]}  (Ctrl+C para salir)")
-        sys.stdout.flush()
-        while process is None or process.poll() is None:
-            await asyncio.sleep(0.5)
-        print(f"El servidor terminó (código {process.returncode}).")
-    finally:
-        if process is not None:
-            process.stop()
-
-
-def main() -> None:
-    parser = argparse.ArgumentParser(description="Ver en el navegador la app de un proyecto")
-    parser.add_argument("project", help="carpeta dentro de generated_projects/")
-    parser.add_argument("command", nargs="?", help="comando que arranca el servidor, entre comillas")
-    parser.add_argument("--port", type=int, default=8000, help="puerto dentro del contenedor (8000)")
-    parser.add_argument("--listen", type=int, default=0, help="puerto en tu máquina (uno libre)")
-    args = parser.parse_args()
-
-    policy = load_config().sandbox
-    if policy.mode != "docker":
-        sys.exit("El modo local no usa contenedores: abre el puerto del servidor directamente.")
-    workdir = GENERATED_PROJECTS_DIR / args.project
-    if not workdir.is_dir():
-        sys.exit(f"No existe el proyecto {workdir}")
-    runtime = DockerRuntime(workdir, policy)
-    started = runtime.ensure()
-    try:
-        asyncio.run(_serve(runtime, args.port, args.listen, args.command))
-    except KeyboardInterrupt:
-        pass
-    finally:
-        if started:
-            runtime.stop()
-
-
-if __name__ == "__main__":
-    main()

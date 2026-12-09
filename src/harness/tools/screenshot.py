@@ -1,9 +1,9 @@
 from strands import tool
 
-from harness.execution.runtime import Runtime
+from harness.execution.machine import Machine
 
 
-def make_screenshot_tool(runtime: Runtime):
+def make_screenshot_tool(machine: Machine):
     @tool
     def screenshot(target: str, width: int = 1280, height: int = 2000) -> dict:
         """Renderiza una página web en un navegador real y te devuelve la imagen para que la MIRES.
@@ -20,7 +20,7 @@ def make_screenshot_tool(runtime: Runtime):
         height = max(300, min(height, 6000))
         width = max(320, min(width, 1920))
 
-        image, log = runtime.run_browser(
+        image, log = machine.run_browser(
             [
                 "--headless",
                 "--disable-gpu",

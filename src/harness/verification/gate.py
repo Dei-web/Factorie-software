@@ -23,7 +23,8 @@ pruebas y ha arrancado sus aplicaciones, y esto falla:
 
 Corrige la causa de cada fallo (si coordinas un equipo, delega en `coding_agent` con el comando y el error \
 exactos, agrupando los que tengan la misma causa). Son resultados reales, no un problema de tu entorno: no \
-los descartes, no borres ni debilites pruebas y no añadas trucos que solo funcionen en las pruebas. \
+los descartes, no borres ni debilites pruebas y no silencies errores (`except: pass`, `|| true`). Si crees que \
+un fallo viene de la verificación y no del proyecto, no lo rodees en el código: explícalo en tu respuesta. \
 Comprueba con `verify_project` antes de responder. Al terminar, el harness lo verificará otra vez."""
 
 REMINDER = """
@@ -34,16 +35,16 @@ digas que está listo. Fallos:
 
 
 class VerificationGate:
-    def __init__(self, config: FactorieConfig, runtime, tracer: FlowTracer, budget: TokenBudget):
+    def __init__(self, config: FactorieConfig, machine, tracer: FlowTracer, budget: TokenBudget):
         self.settings = config.verification
-        self.runtime = runtime
+        self.machine = machine
         self.tracer = tracer
         self.budget = budget
         self.active = False  # verificando ahora: no hay ningún agente al que cancelar
         self._stop = False
         self._round = 0
         self._baseline = ""
-        self._verify = lambda: verify(runtime, config, lambda: self._stop)
+        self._verify = lambda: verify(machine, config, lambda: self._stop)
 
     # ---------------------------------------------------------------------- petición
     def start(self) -> str:
@@ -51,7 +52,7 @@ class VerificationGate:
         self._stop, self._round = False, 0
         if not self.settings.enabled:
             return ""
-        self._baseline = fingerprint(self.runtime.workdir)
+        self._baseline = fingerprint(self.machine.workdir)
         last = self._last_failure()
         return REMINDER.format(failures=last.for_agent(4000)) if last else ""
 
@@ -64,7 +65,7 @@ class VerificationGate:
             response = str(result)
             if result.stop_reason in {"interrupt", "cancelled"} or not self.settings.enabled:
                 return result, response, result.stop_reason == "cancelled"
-            current = fingerprint(self.runtime.workdir)
+            current = fingerprint(self.machine.workdir)
             unchanged = current == self._baseline
             # Un proyecto que nunca se ha verificado se comprueba aunque esta vez no cambie nada.
             if unchanged and (self._round or self._verified_before()):

@@ -52,13 +52,10 @@ export const api = {
       config,
     }),
   runtime: (executionId: string) => request<RuntimeStatus>(`/api/executions/${executionId}/runtime`),
-  runtimeStats: (executionId: string) =>
-    request<{ stats: { cpu: string; memory: string; pids: string } | null }>(`/api/executions/${executionId}/runtime/stats`),
   runtimeRun: (executionId: string, command: string, port: number) =>
     post<RuntimeStatus>(`/api/executions/${executionId}/runtime/run`, { command, port }),
-  runtimeAction: (executionId: string, action: "stop-app" | "stop" | "recreate") =>
+  runtimeAction: (executionId: string, action: "stop-app" | "compose-up" | "compose-down") =>
     post<RuntimeStatus>(`/api/executions/${executionId}/runtime/${action}`),
-  allowDomain: (domain: string) => post<{ allowed_domains: string[] }>("/api/config/allow-domain", { domain }),
   reset: () => post<WebStatus>("/api/web/reset"),
   useProject: (name: string) => post<WebStatus>("/api/web/project", { name }),
 };

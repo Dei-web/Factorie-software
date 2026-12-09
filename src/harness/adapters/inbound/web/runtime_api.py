@@ -1,6 +1,7 @@
-"""Endpoints del entorno de un proyecto: estado del contenedor, ejecutar la app, parar y recrear."""
+"""Endpoints del entorno de un proyecto: su máquina, su Docker Compose y la app lanzada desde el panel."""
 
 import asyncio
+import json
 import subprocess
 from collections.abc import Callable
 from pathlib import Path
@@ -11,8 +12,45 @@ from starlette.routing import Route
 
 from harness.config.agent_config import load_config
 from harness.execution.preview import PreviewManager, suggest_command
-from harness.execution.runtime import DockerRuntime, blocked_domains, recreate_container, stop_container
 from harness.memory.manager import MemoryManager
+from harness.tools.workdir_sandbox import clean_env
+from harness.verification.compose import NAMES as COMPOSE_NAMES
+
+
+def compose_file(workdir: Path) -> Path | None:
+    return next((workdir / name for name in COMPOSE_NAMES if (workdir / name).is_file()), None)
+
+
+def compose(workdir: Path, *args: str, timeout: float = 30) -> subprocess.CompletedProcess[str]:
+    file = compose_file(workdir)
+    if file is None:
+        raise RuntimeError("El proyecto no tiene Docker Compose.")
+    return subprocess.run(
+        ["docker", "compose", "-f", file.name, *args], cwd=workdir, env=clean_env(), stdin=subprocess.DEVNULL,
+        capture_output=True, text=True, errors="replace", timeout=timeout,
+    )
+
+
+def compose_services(workdir: Path) -> list[dict] | None:
+    """Servicios del Compose del proyecto con su estado y puertos publicados (None si no tiene Compose)."""
+    if compose_file(workdir) is None:
+        return None
+    result = compose(workdir, "ps", "-a", "--format", "json")
+    if result.returncode:
+        raise RuntimeError(result.stderr.strip() or "No se pudo consultar Docker Compose.")
+    services = []
+    for line in result.stdout.splitlines():
+        try:
+            item = json.loads(line)
+        except ValueError:
+            continue
+        for entry in item if isinstance(item, list) else [item]:
+            ports = sorted({p["PublishedPort"] for p in entry.get("Publishers") or [] if p.get("PublishedPort")})
+            services.append({
+                "service": entry.get("Service"), "state": entry.get("State"), "status": entry.get("Status"),
+                "health": entry.get("Health") or "", "ports": ports,
+            })
+    return sorted(services, key=lambda s: s["service"] or "")
 
 
 class RuntimeApi:
@@ -23,11 +61,10 @@ class RuntimeApi:
         base = "/api/executions/{execution_id}/runtime"
         self.routes = [
             Route(base, self._endpoint(self._status)),
-            Route(base + "/stats", self._endpoint(self._stats)),
             Route(base + "/run", self._endpoint(self._run), methods=["POST"]),
             Route(base + "/stop-app", self._endpoint(self._stop_app), methods=["POST"]),
-            Route(base + "/stop", self._endpoint(self._stop), methods=["POST"]),
-            Route(base + "/recreate", self._endpoint(self._recreate), methods=["POST"]),
+            Route(base + "/compose-up", self._endpoint(self._compose_up), methods=["POST"]),
+            Route(base + "/compose-down", self._endpoint(self._compose_down), methods=["POST"]),
         ]
 
     def _endpoint(self, handler):
@@ -44,15 +81,6 @@ class RuntimeApi:
 
         return endpoint
 
-    @staticmethod
-    def _policy(workdir: Path):
-        policy = load_config().sandbox
-        if policy.mode != "docker":
-            raise RuntimeError("El modo local no usa contenedores.")
-        if not workdir.is_dir():
-            raise RuntimeError("La carpeta del proyecto ya no existe.")
-        return policy
-
     async def _agent_busy(self, workdir: Path) -> bool:
         """¿El agente del panel está trabajando en este proyecto?"""
         status = await asyncio.to_thread(self.web_status)
@@ -65,32 +93,30 @@ class RuntimeApi:
         if await self._agent_busy(workdir):
             raise RuntimeError("El agente está trabajando en este proyecto: espera a que termine o detenlo.")
 
+    @staticmethod
+    def _require_folder(workdir: Path) -> None:
+        if not workdir.is_dir():
+            raise RuntimeError("La carpeta del proyecto ya no existe.")
+
     # ------------------------------------------------------------------------ lectura
     async def _status(self, request: Request, workdir: Path) -> dict:
-        policy = load_config().sandbox
-        result = {"mode": policy.mode, "policy": policy.model_dump(mode="json")}
-        if policy.mode != "docker":
-            return result
-        runtime = DockerRuntime(workdir, policy)
-        status, blocked, suggestion = await asyncio.gather(
-            asyncio.to_thread(runtime.status),
-            asyncio.to_thread(blocked_domains, policy),
-            asyncio.to_thread(suggest_command, workdir),
-        )
+        missing = not workdir.is_dir()
+        services, compose_error = None, ""
+        if not missing:
+            try:
+                services = await asyncio.to_thread(compose_services, workdir)
+            except (RuntimeError, OSError, subprocess.TimeoutExpired) as error:
+                compose_error = str(error)
         return {
-            **result,
-            **status,
-            "container": runtime.container,
-            "missing_folder": not workdir.is_dir(),
+            "machine": load_config().machine.kind,
+            "workdir": str(workdir),
+            "missing_folder": missing,
             "agent_busy": await self._agent_busy(workdir),
-            "blocked": blocked,
-            "suggestion": suggestion,
+            "compose": services,
+            "compose_error": compose_error,
+            "suggestion": None if missing else await asyncio.to_thread(suggest_command, workdir),
             "app": self.previews.describe(workdir),
         }
-
-    async def _stats(self, request: Request, workdir: Path) -> dict:
-        runtime = DockerRuntime(workdir, self._policy(workdir))
-        return {"stats": await asyncio.to_thread(runtime.stats)}
 
     # ----------------------------------------------------------------------- acciones
     async def _run(self, request: Request, workdir: Path) -> dict:
@@ -100,26 +126,27 @@ class RuntimeApi:
             raise ValueError("Escribe el comando que arranca la app.")
         if not 1 <= port <= 65535:
             raise ValueError("Puerto no válido.")
-        policy = self._policy(workdir)
-        # Con la política cambiada, arrancar recrearía el contenedor bajo los pies del agente.
-        status = await asyncio.to_thread(DockerRuntime(workdir, policy).status)
-        if status["outdated"]:
-            await self._require_idle(workdir)
-        await self.previews.start(workdir, policy, command, port)
+        self._require_folder(workdir)
+        await self.previews.start(workdir, load_config().machine, command, port)
         return await self._status(request, workdir)
 
     async def _stop_app(self, request: Request, workdir: Path) -> dict:
         await self.previews.stop(workdir)
         return await self._status(request, workdir)
 
-    async def _stop(self, request: Request, workdir: Path) -> dict:
+    async def _compose_up(self, request: Request, workdir: Path) -> dict:
+        self._require_folder(workdir)
         await self._require_idle(workdir)
-        await self.previews.stop(workdir)
-        await asyncio.to_thread(stop_container, DockerRuntime(workdir, self._policy(workdir)))
+        result = await asyncio.to_thread(compose, workdir, "up", "-d", "--build", timeout=1800)
+        if result.returncode:
+            raise RuntimeError((result.stdout + result.stderr).strip()[-3000:] or "No se pudo levantar.")
         return await self._status(request, workdir)
 
-    async def _recreate(self, request: Request, workdir: Path) -> dict:
+    async def _compose_down(self, request: Request, workdir: Path) -> dict:
+        self._require_folder(workdir)
         await self._require_idle(workdir)
-        await self.previews.stop(workdir)
-        await asyncio.to_thread(recreate_container, workdir, self._policy(workdir))
+        # Sin `-v`: los datos del proyecto se conservan.
+        result = await asyncio.to_thread(compose, workdir, "down", timeout=300)
+        if result.returncode:
+            raise RuntimeError((result.stdout + result.stderr).strip()[-3000:] or "No se pudo parar.")
         return await self._status(request, workdir)

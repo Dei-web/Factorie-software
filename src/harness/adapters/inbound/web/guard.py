@@ -1,7 +1,7 @@
 """Protege la API del panel, que no tiene contraseña, de otras páginas abiertas en el navegador.
 
 Importa sobre todo por la vista previa: la app generada corre en ``localhost`` con JavaScript que no
-es de confianza y, sin esto, podría lanzar tareas o cambiar los permisos de su propio contenedor.
+es de confianza y, sin esto, podría lanzar tareas o cambiar la configuración del harness.
 """
 
 import ipaddress

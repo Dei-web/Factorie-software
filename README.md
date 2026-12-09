@@ -9,8 +9,8 @@ Construido sobre [`strands-harness`](https://pypi.org/project/strands-harness/) 
 - **Un proyecto por conversación:** cada tarea nueva se crea en su propia carpeta dentro de `generated_projects/`.
 - **Conversaciones continuas:** el historial se guarda en disco, así que puedes pedir cambios sobre lo ya hecho o reiniciar y seguir donde quedaste.
 - **Verificación real:** ejecuta tests, prueba servidores y toma capturas de las interfaces web para revisarlas.
-- **Aislamiento:** cada proyecto se ejecuta en su propio contenedor Docker ([detalles y límites](docs/sandbox.md)).
-- **Verificación:** al terminar, el harness instala, prueba y arranca el proyecto; si falla, se lo devuelve al equipo ([qué comprueba](docs/verificacion.md)).
+- **Trabajo en la máquina:** los agentes usan la terminal y el Docker de tu equipo, como un desarrollador, con reglas de terminal que piden permiso para lo delicado ([detalles](docs/maquina.md)).
+- **Verificación:** al terminar, el harness instala, prueba, arranca el proyecto y levanta su Docker Compose; si falla, se lo devuelve al equipo ([qué comprueba](docs/verificacion.md)).
 - **CLI y Telegram** como canales de entrada.
 
 ## Requisitos
@@ -58,11 +58,11 @@ Factorie> agrégale autenticación con JWT
 | `/proyecto`          | Muestra el proyecto actual                                |
 | `exit`               | Sale                                                      |
 
-Para abrir en tu navegador la app de un proyecto: `uv run harness-preview <proyecto> 'comando del servidor'`.
+Para levantar un proyecto: `docker compose up -d --build` en su carpeta, o desde la pestaña **Entorno** del panel.
 
 ### Panel web (flujo de agentes)
 
-Panel en React para seguir en vivo cómo interactúan el orquestador y sus subagentes: mapa de delegaciones, línea de tiempo por agente (modelo, tools, esperas), fallos, tokens, tareas (`todo_write`) y archivos del proyecto. También permite enviar tareas, responder cuando el agente pregunta y, en la pestaña **Entorno**, ejecutar la app de cada proyecto y controlar su contenedor.
+Panel en React para seguir en vivo cómo interactúan el orquestador y sus subagentes: mapa de delegaciones, línea de tiempo por agente (modelo, tools, esperas), fallos, tokens, tareas (`todo_write`) y archivos del proyecto. También permite enviar tareas, responder cuando el agente pregunta y, en la pestaña **Entorno**, levantar o parar el Docker Compose de cada proyecto y ejecutar su app.
 
 ```bash
 cd frontend && npm install && npm run build && cd ..
@@ -73,7 +73,7 @@ Los eventos se guardan en PostgreSQL, así que el panel muestra también en vivo
 
 **Modo equipo (por defecto):** el orquestador no escribe código; planifica y delega en especialistas (`spec_writer`, `ux_ui_agent`, `coding_agent`, `testing_agent`), cada uno con su prompt (`src/harness/prompts/`), sus tools y, si se quiere, su propio modelo. Cada delegación espera el informe del especialista, y las aprobaciones o preguntas de un especialista llegan al panel y a la CLI. En Configuración → Equipo se puede volver al modo **agente único**, que gasta menos llamadas al modelo.
 
-En **Configuración** (pestaña del panel) se cambian sin tocar código el modelo y la API key, el prompt del orquestador, las reglas, los permisos de terminal (permitir / preguntar / bloquear por patrón), los del contenedor (red, dominios y límites), las tools, los servidores MCP y los hooks. Se guarda en `data/factorie_config.json`, también lo usan la CLI y Telegram, y se aplica en el siguiente mensaje sin perder el historial.
+En **Configuración** (pestaña del panel) se cambian sin tocar código el modelo y la API key, el prompt del orquestador, las reglas, los permisos de terminal (permitir / preguntar / bloquear por patrón), las tools, los servidores MCP y los hooks. Se guarda en `data/factorie_config.json`, también lo usan la CLI y Telegram, y se aplica en el siguiente mensaje sin perder el historial.
 
 Para usar Telegram, cambia `run_cli()` por `run_telegram_bot()` en `src/harness/main.py`.
 
@@ -85,7 +85,7 @@ src/harness/
 ├── aplication/         # servicio de tareas y conversaciones
 ├── agents/             # construcción del agente
 ├── prompts/            # instrucciones del agente
-├── execution/          # contenedores Docker y sus permisos
+├── execution/          # la máquina donde se ejecutan los proyectos
 ├── tools/              # capturas y prueba de servidores
 ├── memory/             # persistencia en PostgreSQL
 └── config/             # modelo y rutas
@@ -93,4 +93,4 @@ src/harness/
 
 ## Aviso
 
-El agente ejecuta comandos dentro del contenedor del proyecto, con salida a Internet solo a los dominios permitidos. Con `sandbox.mode: "local"` los ejecuta en tu máquina con tus permisos. Úsalo en un entorno de desarrollo y solo con tareas de confianza; los límites están en [docs/sandbox.md](docs/sandbox.md).
+El agente ejecuta comandos en tu máquina con tus permisos y tu Docker. Úsalo en un entorno de desarrollo y solo con tareas de confianza; los límites están en [docs/maquina.md](docs/maquina.md).

@@ -3,10 +3,10 @@ import time
 
 from strands import tool
 
-from harness.execution.runtime import Runtime
+from harness.execution.machine import Machine
 
 
-def make_server_check_tool(runtime: Runtime):
+def make_server_check_tool(machine: Machine):
     @tool
     def server_check(command: str, port: int, paths: list[str] | None = None, startup_timeout: int = 30) -> str:
         """Arranca un servidor, espera a que responda, hace peticiones GET y SIEMPRE lo detiene.
@@ -26,12 +26,12 @@ def make_server_check_tool(runtime: Runtime):
         startup_timeout = max(3, min(startup_timeout, 120))
         base = f"http://127.0.0.1:{port}"
 
-        status, _ = runtime.fetch(base + "/", timeout=1)
+        status, _ = machine.fetch(base + "/", timeout=1)
         if status is not None:
             return f"El puerto {port} ya está en uso por otro proceso. Usa otro puerto."
 
         with tempfile.TemporaryFile() as log:
-            proc = runtime.start_server(command, log)
+            proc = machine.start_server(command, log)
             lines: list[str] = []
             try:
                 ready = False
@@ -39,7 +39,7 @@ def make_server_check_tool(runtime: Runtime):
                 while time.monotonic() < deadline:
                     if proc.poll() is not None:
                         break
-                    code, _ = runtime.fetch(base + "/", timeout=1)
+                    code, _ = machine.fetch(base + "/", timeout=1)
                     if code is not None:
                         ready = True
                         break
@@ -48,7 +48,7 @@ def make_server_check_tool(runtime: Runtime):
                 if ready:
                     lines.append(f"Servidor arriba en {base}.")
                     for path in paths:
-                        code, body = runtime.fetch(base + (path if path.startswith("/") else "/" + path))
+                        code, body = machine.fetch(base + (path if path.startswith("/") else "/" + path))
                         lines.append(f"\nGET {path} -> {code}\n{body}")
                 elif proc.poll() is not None:
                     lines.append(f"El servidor terminó antes de responder (código {proc.returncode}).")

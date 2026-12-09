@@ -136,25 +136,6 @@ export function KeyValueInput({
   );
 }
 
-/** Edita una lista de textos, uno por línea. */
-export function LinesInput({ value, onChange, placeholder }: { value: string[]; onChange: (v: string[]) => void; placeholder?: string }) {
-  const text = value.join("\n");
-  return (
-    <textarea
-      key={text} // se vuelve a montar si el valor cambia desde fuera (descartar, restaurar)
-      className="input mono"
-      rows={Math.min(16, Math.max(2, value.length + 1))}
-      defaultValue={text}
-      placeholder={placeholder}
-      spellCheck={false}
-      onBlur={(e) => {
-        const next = e.target.value.split("\n").map((line) => line.trim()).filter(Boolean);
-        if (next.join("\n") !== text) onChange(next);
-      }}
-    />
-  );
-}
-
 export function ListActions({ onUp, onDown, onRemove }: { onUp?: () => void; onDown?: () => void; onRemove: () => void }) {
   return (
     <div className="list-actions">

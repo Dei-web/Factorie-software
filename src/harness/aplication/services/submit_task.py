@@ -37,16 +37,6 @@ class SubmitTask:
             self.conversations.pop(conversation_key, None)
             conversation = None
 
-        # Si el contenedor se paró o recreó (p. ej. desde el panel), sus servidores MCP murieron:
-        # se reconstruye el agente para volver a conectarlos.
-        if (
-            conversation is not None
-            and conversation["runtime"].ensure()
-            and conversation["execution"].execution_id not in self.pending_executions
-        ):
-            self.conversations.pop(conversation_key, None)
-            conversation = None
-
         if conversation is None:
             version = config_version()
             app = create_application(
@@ -58,7 +48,7 @@ class SubmitTask:
             conversation = {
                 "agent": app.agent,
                 "workdir": app.workdir,
-                "runtime": app.runtime,
+                "machine": app.machine,
                 "execution": app.execution,
                 "is_new": app.is_new,
                 "tracer": app.tracer,
@@ -98,8 +88,6 @@ class SubmitTask:
     @staticmethod
     def _run(conversation, prompt):
         try:
-            # Otro proceso (u otra conversación del mismo proyecto) pudo parar el contenedor.
-            conversation["runtime"].ensure()
             return conversation["agent"](prompt)
         except Exception as error:
             conversation["tracer"].record_failure(error)
@@ -147,9 +135,6 @@ class SubmitTask:
 
         if conversation is not None:
             self.pending_executions.pop(conversation["execution"].execution_id, None)
-            workdir = conversation["workdir"]
-            if not any(c["workdir"] == workdir for c in self.conversations.values()):
-                conversation["runtime"].stop()
 
         memory_manager.reset_conversation(conversation_key)
 

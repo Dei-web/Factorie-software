@@ -159,32 +159,25 @@ export interface McpServer {
   url: string;
   headers: Record<string, string>;
   enabled: boolean;
-  location: "container" | "host";
 }
 
-export interface RuntimePolicy {
-  mode: "docker" | "local";
-  network: "controlled" | "open" | "none";
-  allowed_domains: string[];
-  memory: string;
-  cpus: number;
-  pids: number;
-  env_passthrough: string[];
+export interface ComposeService {
+  service: string;
+  state: string;
+  status: string;
+  health: string;
+  ports: number[];
 }
 
 export interface RuntimeStatus {
-  mode: "docker" | "local";
-  policy: RuntimePolicy;
-  // Solo en modo docker:
-  state?: "missing" | "stopped" | "running";
-  outdated?: boolean;
-  started_at?: string | null;
-  container?: string;
-  missing_folder?: boolean;
-  agent_busy?: boolean;
-  blocked?: { domain: string; count: number }[];
-  suggestion?: { command: string; port: number } | null;
-  app?: {
+  machine: "local";
+  workdir: string;
+  missing_folder: boolean;
+  agent_busy: boolean;
+  compose: ComposeService[] | null;
+  compose_error: string;
+  suggestion: { command: string; port: number } | null;
+  app: {
     command: string;
     port: number;
     state: "starting" | "ready" | "exited";
@@ -234,7 +227,7 @@ export interface FactorieConfig {
   orchestrator: { instructions: string | null; tools: BuiltinTools };
   rules: { text: string; enabled: boolean }[];
   terminal: { default_action: ShellAction; rules: { pattern: string; action: ShellAction; note: string }[] };
-  sandbox: RuntimePolicy;
+  machine: { kind: "local" };
   command_tools: CommandTool[];
   mcp_servers: McpServer[];
   hooks: HookRule[];
@@ -250,7 +243,6 @@ export interface ConfigResponse {
     specialists_compact: Record<SpecialistId, string>;
   };
   catalog: {
-    default_domains: string[];
     specialist_tools: { id: string; label: string }[];
     specialists: { id: SpecialistId; label: string; description: string }[];
     builtin_tools: { id: keyof BuiltinTools; label: string; description: string }[];

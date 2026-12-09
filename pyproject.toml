@@ -22,7 +22,6 @@ dependencies = [
 [project.scripts]
 harness = "harness.main:main"
 harness-web = "harness.adapters.inbound.web.server:main"
-harness-preview = "harness.execution.preview:main"
 harness-migrate-sqlite = "harness.memory.migrate_sqlite:main"
 
 [build-system]

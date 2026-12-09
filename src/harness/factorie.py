@@ -11,7 +11,7 @@ from strands.storage import LocalFileStorage
 from harness.agents.orchester import create_orchestrator
 from harness.config.agent_config import TODOS_MIN_SCORE, load_config
 from harness.config.settings import GENERATED_PROJECTS_DIR
-from harness.execution.runtime import Runtime, check_backend, create_runtime
+from harness.execution.machine import Machine, open_machine
 from harness.memory.database import database
 from harness.memory.manager import MemoryManager
 from harness.observability.store import FlowEventStore
@@ -55,7 +55,7 @@ def safe_project_name(name: str) -> str:
 class Application:
     agent: Any
     workdir: Path
-    runtime: Runtime
+    machine: Machine
     execution: Any
     is_new: bool
     tracer: FlowTracer
@@ -116,8 +116,6 @@ def create_application(
     - Decide el modo (agente único o equipo) según la configuración o, en «auto», la tarea.
     """
     config = load_config()
-    # Antes de crear nada: sin Docker no debe quedar una conversación a medias.
-    check_backend(config.sandbox)
     execution = memory_manager.get_conversation(conversation_key)
     is_new = execution is None
 
@@ -135,7 +133,7 @@ def create_application(
     tracer = FlowTracer(execution.execution_id, flow_store)
     mode = resolve_mode(execution, description, workdir, config, tracer)
     workdir.mkdir(parents=True, exist_ok=True)
-    runtime = create_runtime(workdir, config.sandbox)
+    machine = open_machine(workdir, config.machine)
 
     session_manager = SnapshotSessionManager(
         session_id=execution.execution_id,
@@ -147,7 +145,7 @@ def create_application(
 
     agent = create_orchestrator(
         session_manager=session_manager,
-        runtime=runtime,
+        machine=machine,
         storage=session_storage,
         hooks=[tracer, budget],
         config=config,
@@ -156,6 +154,6 @@ def create_application(
         single_todos=use_single_todos(config, execution.mode_score),
     )
 
-    gate = VerificationGate(config, runtime, tracer, budget)
+    gate = VerificationGate(config, machine, tracer, budget)
 
-    return Application(agent, workdir, runtime, execution, is_new, tracer, budget, gate, mode)
+    return Application(agent, workdir, machine, execution, is_new, tracer, budget, gate, mode)

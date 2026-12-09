@@ -6,7 +6,7 @@ from types import SimpleNamespace
 import pytest
 
 from harness.config.agent_config import FactorieConfig, ShellRule, TerminalPolicy
-from harness.execution.runtime import LocalRuntime
+from harness.execution.machine import LocalMachine
 from harness.verification import compose, gate as gate_module
 from harness.verification.files import fingerprint, walk
 from harness.verification.gate import VerificationGate
@@ -126,7 +126,7 @@ PYPROJECT = '[project]\nname = "demo"\nversion = "0"\nrequires-python = ">=3.12"
 
 
 def verify(root, **kwargs):
-    return Verifier(LocalRuntime(root), **kwargs).run()
+    return Verifier(LocalMachine(root), **kwargs).run()
 
 
 def test_working_project_passes_and_is_not_modified(tmp_path):
@@ -198,7 +198,7 @@ def make_gate(tmp_path, monkeypatch, reports, rounds=3, enabled=True):
     monkeypatch.setattr(gate_module, "verify", lambda *a: run(None))
     root = write(tmp_path, {"a.py": "0"})
     budget = SimpleNamespace(exceeded=False)
-    gate = VerificationGate(config, LocalRuntime(root), FakeTracer(), budget)
+    gate = VerificationGate(config, LocalMachine(root), FakeTracer(), budget)
     gate.start()
     sent = []
 
@@ -290,7 +290,7 @@ def test_submit_task_uses_the_gate(tmp_path, monkeypatch):
     service = SubmitTask()
     conversation = {
         "agent": call, "execution": SimpleNamespace(execution_id="e"), "is_new": False, "gate": gate, "budget": budget,
-        "runtime": SimpleNamespace(ensure=lambda: False), "tracer": gate.tracer, "workdir": tmp_path,
+        "machine": SimpleNamespace(), "tracer": gate.tracer, "workdir": tmp_path,
     }
     service.conversations["cli"] = conversation
     monkeypatch.setattr(service, "_get_conversation", lambda *a: conversation)
@@ -301,29 +301,7 @@ def test_submit_task_uses_the_gate(tmp_path, monkeypatch):
     assert "✅ Verificado" in result.response and not result.cancelled
 
 
-# ---------------------------------------------------------------------- Compose en el host
-def test_isolated_stack_cannot_touch_user_resources(tmp_path):
-    from harness.verification.stack import isolate, outside_mounts
-
-    config = {
-        "name": "tienda",
-        "volumes": {"datos": {"name": "datos_reales"}},
-        "services": {
-            "api": {"build": {"context": "."}, "image": "mia:1", "container_name": "api", "ports": [{"target": 80, "published": "80"}]},
-            "db": {"image": "postgres:16", "ports": [{"target": 5432, "published": "5432"}],
-                   "volumes": [{"type": "bind", "source": "/var/run/docker.sock"}]},
-        },
-    }
-    assert isolate(config, "v1") == ""
-    assert config["volumes"]["datos"]["name"] == "v1_datos"
-    api, db = config["services"]["api"], config["services"]["db"]
-    assert "container_name" not in api and "image" not in api and "ports" not in db
-    assert api["ports"] == [{"target": 80, "host_ip": "127.0.0.1", "protocol": "tcp"}]
-    assert outside_mounts(config, tmp_path) == ["db: /var/run/docker.sock"]
-    assert isolate({"services": {}, "volumes": {"d": {"external": True}}}, "v1")
-    assert isolate({"services": {"a": {"privileged": True}}}, "v1")
-
-
+# ---------------------------------------------------------------------- Compose real
 SERVER = (
     "import http.server, sys\n"
     "class H(http.server.BaseHTTPRequestHandler):\n"
@@ -331,30 +309,138 @@ SERVER = (
     "        self.send_response(500 if self.path == '/health' and CODE else 200); self.end_headers()\n"
     "http.server.HTTPServer(('0.0.0.0', 8000), H).serve_forever()\n"
 )
+BASE = "python:3.12-slim"
+
+
+@pytest.fixture
+def compose_project(tmp_path):
+    """Proyecto con un nombre de Compose propio; al acabar se borra todo lo que creó."""
+    import subprocess
+    from uuid import uuid4
+
+    if subprocess.run(["docker", "image", "inspect", BASE], capture_output=True).returncode:
+        pytest.skip(f"falta {BASE}")
+    name = f"factorie-test-{uuid4().hex[:8]}"
+    yield tmp_path / "p", name
+    subprocess.run(["docker", "compose", "-p", name, "down", "-v", "--rmi", "local"], capture_output=True)
 
 
 @pytest.mark.parametrize("source, expected", [
     ("CODE = 0\n" + SERVER, "ok"), ("CODE = 1\n" + SERVER, "GET /health -> 500"), ("raise SystemExit('roto')", "roto"),
 ])
-def test_compose_really_runs(tmp_path, source, expected):
+def test_compose_really_runs_and_stays_up(compose_project, source, expected):
     import subprocess
 
-    from harness.verification.stack import run_stack
+    from harness.verification.stack import containers, run_stack
 
-    base = "python:3.12-slim"
-    if subprocess.run(["docker", "image", "inspect", base], capture_output=True).returncode:
-        pytest.skip(f"falta {base}")
-    root = write(tmp_path / "p", {
-        "compose.yml": "services:\n  api:\n    build: .\n    container_name: fijo\n    ports: ['${PORT}:8000']\n",
-        ".env.example": "PORT=5432\n",
-        "Dockerfile": f"FROM {base}\nCOPY s.py /s.py\nCMD [\"python\", \"-u\", \"/s.py\"]\n",
+    folder, name = compose_project
+    root = write(folder, {
+        "compose.yml": f"name: {name}\nservices:\n  api:\n    build: .\n    ports: ['127.0.0.1::8000']\n",
+        "Dockerfile": f"FROM {BASE}\nCOPY s.py /s.py\nCMD [\"python\", \"-u\", \"/s.py\"]\n",
         "s.py": source,
     })
-    verifier = Verifier(LocalRuntime(root))
+    verifier = Verifier(LocalMachine(root))
     verifier.deadline = float("inf")
     run_stack(root, root / "compose.yml", verifier.report, verifier._checkpoint, verifier._probe_when_ready)
     check = verifier.report.checks[0]
     assert check.status == ("ok" if expected == "ok" else "fail"), check.detail
     assert expected == "ok" or expected in check.detail
-    left = subprocess.run(["docker", "ps", "-aq", "--filter", "name=factorie-verify-"], capture_output=True, text=True)
-    assert left.stdout == ""
+    if expected == "ok":
+        # Es el Compose real del proyecto: queda en marcha, con su nombre, para que el usuario lo use.
+        assert [c["State"] for c in containers(root / "compose.yml")] == ["running"]
+        assert "http://127.0.0.1:" in check.detail
+
+
+def test_port_in_use_is_a_project_failure(compose_project):
+    import socket
+
+    from harness.verification.stack import run_stack
+
+    folder, name = compose_project
+    with socket.socket() as busy:
+        busy.bind(("127.0.0.1", 0))
+        busy.listen()
+        port = busy.getsockname()[1]
+        root = write(folder, {
+            "compose.yml": f"name: {name}\nservices:\n  api:\n    image: {BASE}\n"
+                           f"    command: sleep 60\n    ports: ['127.0.0.1:{port}:8000']\n",
+        })
+        verifier = Verifier(LocalMachine(root))
+        verifier.deadline = float("inf")
+        run_stack(root, root / "compose.yml", verifier.report, verifier._checkpoint, verifier._probe_when_ready)
+    check = verifier.report.checks[0]
+    assert check.status == "fail" and "cambia el de este proyecto en `.env`" in check.detail, check.detail
+
+
+def test_tests_use_the_compose_services_through_published_ports(compose_project):
+    """La base de datos del Compose se arranca antes de las pruebas y su URL se reescribe al puerto publicado."""
+    folder, name = compose_project
+    image = "postgres:16-alpine"
+    import subprocess
+
+    if subprocess.run(["docker", "image", "inspect", image], capture_output=True).returncode:
+        pytest.skip(f"falta {image}")
+    root = write(folder, {
+        "compose.yml": (
+            f"name: {name}\nservices:\n"
+            f"  db:\n    image: {image}\n    environment: {{POSTGRES_PASSWORD: p}}\n    ports: ['127.0.0.1::5432']\n"
+            "    healthcheck: {test: ['CMD', 'pg_isready', '-U', 'postgres'], interval: 1s, retries: 30}\n"
+            "  api:\n    build: ./api\n    environment:\n      DATABASE_URL: postgresql://postgres:p@db:5432/postgres\n"
+            "      DB_HOST: db\n      POSTGRES_USER: db\n"
+        ),
+        "api/Dockerfile": f"FROM {BASE}\nCMD [\"sleep\", \"600\"]\n",
+        "api/pyproject.toml": '[project]\nname = "api"\nversion = "0"\nrequires-python = ">=3.12"\ndependencies = []\n',
+        "api/tests/test_db.py": (
+            "import os, socket\nfrom urllib.parse import urlsplit\n"
+            "def test_db():\n"
+            "    url = urlsplit(os.environ['DATABASE_URL'])\n"
+            "    assert url.hostname == '127.0.0.1' and url.port != 5432\n"
+            "    assert os.environ['DB_HOST'] == '127.0.0.1' and os.environ['POSTGRES_USER'] == 'db'\n"
+            "    socket.create_connection((url.hostname, url.port), 5).close()\n"
+        ),
+    })
+    report = Verifier(LocalMachine(root), run_compose=False).run()
+    found = status(report)
+    services = next(c for c in report.checks if c.name.startswith("Servicios de compose.yml"))
+    assert services.status == "ok" and "db en 127.0.0.1:" in services.detail, report.for_agent()
+    assert found["Pruebas de api"] == "ok", report.for_agent()
+
+
+# ------------------------------------------------------------------------------- migraciones
+def test_team_orchestrator_can_verify(tmp_path, monkeypatch):
+    from harness.agents import orchester
+
+    captured = {}
+    monkeypatch.setattr(orchester, "create_harness", lambda **options: captured.update(options))
+    orchester._create_team(FactorieConfig(), None, LocalMachine(tmp_path), None, [], [], [])
+    assert "verify_project" in [getattr(t, "tool_name", "") for t in captured["tools"]]
+
+
+ENV_PY = """
+from alembic import context
+from sqlalchemy import create_engine
+def run():
+    with create_engine(context.config.get_main_option("sqlalchemy.url")).connect() as c:
+        context.configure(connection=c)
+        with context.begin_transaction():
+            context.run_migrations()
+"""
+
+
+@pytest.mark.parametrize("call, url, expected", [
+    ("run()\n", "sqlite:///x.db", "ok"),
+    ("try:\n    run()\nexcept Exception:\n    pass\n", "sqlite:////no/existe/x.db", "fail"),
+])
+def test_migrations_that_hide_errors_do_not_pass(tmp_path, call, url, expected):
+    root = write(tmp_path, {
+        "pyproject.toml": '[project]\nname = "m"\nversion = "0"\nrequires-python = ">=3.12"\ndependencies = ["alembic"]\n',
+        "alembic.ini": f"[alembic]\nscript_location = migrations\nsqlalchemy.url = {url}\n",
+        "migrations/env.py": ENV_PY + call,
+        "migrations/versions/a1.py": (
+            "from alembic import op\nrevision = 'a1'\ndown_revision = None\n"
+            "def upgrade():\n    op.execute('create table t (x int)')\n"
+        ),
+        "test_x.py": "def test_x():\n    assert True\n",
+    })
+    report = Verifier(LocalMachine(root)).run()
+    assert status(report)["Migraciones de raíz"] == expected, report.for_agent()

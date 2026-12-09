@@ -13,7 +13,7 @@ from typing import Literal
 from pydantic import BaseModel, Field, field_validator
 
 from harness.config.settings import PROJECT_ROOT
-from harness.execution.policy import RuntimePolicy
+from harness.execution.machine import MachineConfig
 
 CONFIG_PATH = PROJECT_ROOT / "data" / "factorie_config.json"
 ENV_PATH = PROJECT_ROOT / ".env"
@@ -77,12 +77,13 @@ class TerminalPolicy(BaseModel):
             ShellRule(pattern="*sudo *", action="deny", note="Nunca con privilegios de root"),
             ShellRule(pattern="*rm -rf /*", action="deny", note="Borrado fuera del proyecto"),
             ShellRule(pattern="*git push*", action="ask", note="Publicar cambios"),
-            # En modo local, Docker es el del usuario y tiene también sus otros proyectos.
+            # El Docker del agente es el de la máquina, con los proyectos del usuario: borrar o parar se pregunta.
             ShellRule(pattern="*docker*prune*", action="ask", note="Borra datos de Docker de otros proyectos"),
             ShellRule(pattern="*docker volume rm*", action="ask", note="Borra una base de datos"),
             ShellRule(pattern="*docker rm *", action="ask", note="Borra contenedores"),
             ShellRule(pattern="*docker stop *", action="ask", note="Para contenedores"),
             ShellRule(pattern="*docker kill *", action="ask", note="Para contenedores"),
+            ShellRule(pattern="*down*-v*", action="ask", note="Borra los volúmenes (datos) del Compose"),
         ]
     )
 
@@ -123,9 +124,6 @@ class McpServer(BaseModel):
     url: str = ""
     headers: dict[str, str] = Field(default_factory=dict)
     enabled: bool = True
-    # Dónde corre un servidor stdio en modo Docker. "container": junto al proyecto, que podría leer
-    # su `env` · "host": en tu máquina y SIN aislamiento, para servidores de confianza con tokens.
-    location: Literal["container", "host"] = "container"
 
 
 class HookRule(BaseModel):
@@ -256,7 +254,7 @@ class FactorieConfig(BaseModel):
     orchestrator: AgentSettings = Field(default_factory=AgentSettings)
     rules: list[Rule] = Field(default_factory=list)
     terminal: TerminalPolicy = Field(default_factory=TerminalPolicy)
-    sandbox: RuntimePolicy = Field(default_factory=RuntimePolicy)
+    machine: MachineConfig = Field(default_factory=MachineConfig)
     command_tools: list[CommandTool] = Field(default_factory=list)
     mcp_servers: list[McpServer] = Field(default_factory=list)
     hooks: list[HookRule] = Field(default_factory=list)

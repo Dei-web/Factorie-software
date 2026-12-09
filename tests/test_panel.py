@@ -1,6 +1,5 @@
 """Panel web: protección de la API, entorno de los proyectos y vista previa."""
 
-import json
 import os
 import shutil
 import subprocess
@@ -14,10 +13,9 @@ from starlette.responses import PlainTextResponse
 from starlette.routing import Route
 from starlette.testclient import TestClient
 
-from harness.adapters.inbound.web import config_api, runtime_api
+from harness.adapters.inbound.web import runtime_api
 from harness.adapters.inbound.web.guard import LocalOnlyGuard
 from harness.config import agent_config
-from harness.execution import runtime as rt
 from harness.execution.preview import suggest_command
 
 BASE = "http://127.0.0.1:8765"
@@ -97,33 +95,17 @@ def config_path(tmp_path, monkeypatch):
     return path
 
 
-def test_allow_domain(config_path):
-    client = TestClient(Starlette(routes=config_api.routes))
-    assert "api.ejemplo.com" in client.post("/api/config/allow-domain", json={"domain": "API.ejemplo.com"}).json()["allowed_domains"]
-    assert "api.ejemplo.com" in json.loads(config_path.read_text())["sandbox"]["allowed_domains"]
-    assert client.post("/api/config/allow-domain", json={"domain": "*"}).status_code == 400
-
-
 @pytest.fixture
-def panel(tmp_path, monkeypatch, config_path):
-    if not shutil.which("docker") or subprocess.run(["docker", "info"], capture_output=True).returncode:
-        pytest.skip("Docker no está disponible")
-    root = tmp_path / "projects"
-    workdir = root / "demo"
+def panel(tmp_path, config_path):
+    workdir = tmp_path / "projects" / "demo"
     workdir.mkdir(parents=True)
-    (workdir / "index.html").write_text("hola desde el contenedor")
-    monkeypatch.setattr(rt, "GENERATED_PROJECTS_DIR", root)
+    (workdir / "index.html").write_text("hola desde la máquina")
     executions = {"e1": SimpleNamespace(workdir=str(workdir))}
     web = {"busy": False, "execution_id": "e1"}
     api = runtime_api.RuntimeApi(SimpleNamespace(get_execution=executions.get), lambda: web)
     with TestClient(Starlette(routes=api.routes)) as client:
         yield SimpleNamespace(client=client, web=web, workdir=workdir, url="/api/executions/e1/runtime")
         client.post("/api/executions/e1/runtime/stop-app")
-    rt.stop_all()
-    name = rt.DockerRuntime(workdir, agent_config.load_config().sandbox).container
-    subprocess.run(["docker", "rm", "-f", name], capture_output=True)
-    rt._runtimes.append(SimpleNamespace(stop=lambda: None, container=""))
-    rt.stop_all()  # ya sin contenedor: borra también el volumen del proxy
 
 
 def wait_for(panel, state):
@@ -136,75 +118,51 @@ def wait_for(panel, state):
     raise AssertionError(app)
 
 
-def test_run_open_stop_and_recreate(panel):
+def test_run_open_and_stop(panel):
     client, url = panel.client, panel.url
     status = client.get(url).json()
-    assert status["state"] == "missing" and status["app"] is None
+    assert status["machine"] == "local" and status["app"] is None and status["compose"] is None
     assert status["suggestion"]["command"] == "python3 -m http.server 8000"
 
-    assert client.post(f"{url}/run", json={**status["suggestion"]}).status_code == 200
+    assert client.post(f"{url}/run", json={"command": "python3 -m http.server 18921", "port": 18921}).status_code == 200
     app = wait_for(panel, "ready")
-    assert urllib.request.urlopen(app["url"], timeout=10).read() == b"hola desde el contenedor"
+    assert app["url"] == "http://localhost:18921"
+    assert urllib.request.urlopen(app["url"], timeout=10).read() == "hola desde la máquina".encode()
     assert "GET /" in wait_for(panel, "ready")["log"]
-    assert client.get(f"{url}/stats").json()["stats"]["pids"].isdigit()
 
-    # Volver a ejecutar sustituye al anterior aunque use el mismo puerto.
-    assert client.post(f"{url}/run", json={"command": "printf '\\033[31mrojo\\033[0m'; exit 3", "port": 8000}).status_code == 200
+    # Volver a ejecutar sustituye al anterior.
+    assert client.post(f"{url}/run", json={"command": "printf '\\033[31mrojo\\033[0m'; exit 3", "port": 18921}).status_code == 200
     app = wait_for(panel, "exited")
     assert (app["exit_code"], app["log"]) == (3, "rojo")
-
-    client.post(f"{url}/run", json=status["suggestion"])
-    wait_for(panel, "ready")
-    stopped = client.post(f"{url}/stop").json()
-    assert (stopped["state"], stopped["app"]) == ("stopped", None)
-    recreated = client.post(f"{url}/recreate").json()
-    assert recreated["state"] == "running" and not recreated["outdated"]
-    assert (panel.workdir / "index.html").exists()
-
-
-def test_response_without_length_ends_when_the_server_closes(panel):
-    (panel.workdir / "s.py").write_text(
-        "import socket\ns = socket.create_server(('127.0.0.1', 8000))\n"
-        "while True:\n    c, _ = s.accept(); c.recv(4096); c.sendall(b'HTTP/1.0 200 OK\\r\\n\\r\\nfin'); c.close()\n"
-    )
-    panel.client.post(f"{panel.url}/run", json={"command": "python3 s.py", "port": 8000})
-    app = wait_for(panel, "ready")
-    started = time.monotonic()
-    assert urllib.request.urlopen(app["url"], timeout=20).read() == b"fin"
-    assert time.monotonic() - started < 5
+    assert client.post(f"{url}/stop-app").json()["app"] is None
 
 
 def test_busy_agent_and_bad_input_are_rejected(panel):
     client, url = panel.client, panel.url
+    (panel.workdir / "compose.yml").write_text("services: {}\n")
     panel.web["busy"] = True
-    for action in ("stop", "recreate"):
+    for action in ("compose-up", "compose-down"):
         assert client.post(f"{url}/{action}").status_code == 409
     for body in ({"command": "", "port": 8000}, {"command": "x", "port": 0}, {"command": "x", "port": "abc"}):
         assert client.post(f"{url}/run", json=body).status_code == 409
     assert client.get("/api/executions/otra/runtime").status_code == 404
 
 
-def test_blocked_domains_and_policy_change(panel):
+def test_compose_up_status_and_down(panel):
+    base = "python:3.12-slim"
+    if not shutil.which("docker") or subprocess.run(["docker", "image", "inspect", base], capture_output=True).returncode:
+        pytest.skip(f"falta Docker o {base}")
     client, url = panel.client, panel.url
-
-    def blocked():
-        return {b["domain"]: b["count"] for b in client.get(url).json()["blocked"]}.get("example.com", 0)
-
-    # El proxy se comparte con los proyectos en marcha: el contador puede no empezar en cero.
-    before = blocked()
-    client.post(f"{url}/run", json={"command": "curl -s https://example.com; curl -s https://example.com", "port": 8000})
-    wait_for(panel, "exited")
-    assert blocked() == before + 2
-    config = agent_config.load_config()
-    config.sandbox.memory = "1g"
-    agent_config.save_config(config)
-    assert client.get(url).json()["outdated"]
-    config.sandbox.mode = "local"
-    agent_config.save_config(config)
-    assert client.get(url).json()["mode"] == "local"
-    assert client.post(f"{url}/run", json={"command": "touch /tmp/x", "port": 1}).status_code == 409
-    config.sandbox.mode, config.sandbox.memory = "docker", "4g"
-    agent_config.save_config(config)
+    (panel.workdir / "compose.yml").write_text(
+        f"name: factorie-test-panel\nservices:\n  web:\n    image: {base}\n"
+        "    command: python -m http.server 8000\n    ports: ['127.0.0.1::8000']\n"
+    )
+    try:
+        services = client.post(f"{url}/compose-up").json()["compose"]
+        assert services[0]["service"] == "web" and services[0]["state"] == "running" and services[0]["ports"]
+        assert client.post(f"{url}/compose-down").json()["compose"] == []
+    finally:
+        subprocess.run(["docker", "compose", "-p", "factorie-test-panel", "down"], capture_output=True)
 
 
 # ---------------------------------------------------------------------------- preguntas

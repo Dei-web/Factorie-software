@@ -32,7 +32,6 @@ from harness.adapters.inbound.web.session import WebSession
 from harness.config.agent_config import load_config
 from harness.config.settings import GENERATED_PROJECTS_DIR, PROJECT_ROOT
 from harness.domain.questions import asks_user
-from harness.execution.runtime import stop_all
 from harness.memory.database import database
 from harness.memory.manager import MemoryManager
 from harness.observability.store import FlowEventStore
@@ -245,8 +244,6 @@ async def web_status(request: Request):
 async def lifespan(app: Starlette):
     yield
     await runtime_api.previews.stop_all()
-    # Con SIGTERM el proceso termina sin pasar por atexit.
-    await asyncio.to_thread(stop_all)
 
 
 app = Starlette(

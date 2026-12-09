@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { api } from "../api";
 import type { ConfigResponse, FactorieConfig, HookRule, McpServer, ShellAction, SpecialistId } from "../types";
-import { FormRow, KeyValueInput, LinesInput, ListActions, move, Section, Segmented, TextEditor, Toggle } from "./controls";
+import { FormRow, KeyValueInput, ListActions, move, Section, Segmented, TextEditor, Toggle } from "./controls";
 
 const NAV = [
   { id: "model", label: "Modelo" },
@@ -10,7 +10,7 @@ const NAV = [
   { id: "prompt", label: "Prompt" },
   { id: "rules", label: "Reglas" },
   { id: "terminal", label: "Terminal" },
-  { id: "sandbox", label: "Contenedor" },
+  { id: "machine", label: "Máquina" },
   { id: "tools", label: "Tools" },
   { id: "mcp", label: "MCP" },
   { id: "hooks", label: "Hooks" },
@@ -23,9 +23,9 @@ const ACTIONS: { value: ShellAction; label: string; tone: string }[] = [
 ];
 
 const MCP_PRESETS: McpServer[] = [
-  { name: "playwright", transport: "stdio", command: "npx", args: ["-y", "@playwright/mcp@latest", "--isolated"], env: {}, url: "", headers: {}, enabled: true, location: "container" },
-  { name: "context7", transport: "stdio", command: "npx", args: ["-y", "@upstash/context7-mcp"], env: {}, url: "", headers: {}, enabled: true, location: "container" },
-  { name: "fetch", transport: "stdio", command: "uvx", args: ["mcp-server-fetch"], env: {}, url: "", headers: {}, enabled: true, location: "container" },
+  { name: "playwright", transport: "stdio", command: "npx", args: ["-y", "@playwright/mcp@latest", "--isolated"], env: {}, url: "", headers: {}, enabled: true },
+  { name: "context7", transport: "stdio", command: "npx", args: ["-y", "@upstash/context7-mcp"], env: {}, url: "", headers: {}, enabled: true },
+  { name: "fetch", transport: "stdio", command: "uvx", args: ["mcp-server-fetch"], env: {}, url: "", headers: {}, enabled: true },
 ];
 
 const HOOK_TEMPLATES: HookRule[] = [
@@ -130,7 +130,7 @@ export function SettingsPage() {
         <PromptSection draft={draft} update={update} loaded={loaded} />
         <RulesSection draft={draft} update={update} />
         <TerminalSection draft={draft} update={update} />
-        <SandboxSection draft={draft} update={update} loaded={loaded} />
+        <MachineSection />
         <ToolsSection draft={draft} update={update} loaded={loaded} />
         <McpSection draft={draft} update={update} />
         <HooksSection draft={draft} update={update} />
@@ -648,68 +648,20 @@ function TerminalSection({ draft, update }: SectionProps) {
 }
 
 /* ------------------------------------------------------------------- tools */
-function SandboxSection({ draft, update, loaded }: SectionProps & { loaded: ConfigResponse }) {
-  const s = draft.sandbox;
-  const docker = s.mode === "docker";
+function MachineSection() {
   return (
     <Section
-      id="sandbox"
-      title="Contenedor"
-      description="Dónde se ejecuta el código de los proyectos y qué puede ver. Al guardar, cada contenedor se recrea en su próximo uso; los archivos del proyecto se conservan."
+      id="machine"
+      title="Máquina"
+      description="Dónde trabajan los agentes. Lo hacen directamente en la máquina, como un desarrollador: terminal, archivos y Docker, sin contenedor de por medio."
     >
-      <FormRow label="Ejecución">
-        <Segmented
-          value={s.mode}
-          options={[{ value: "docker", label: "Docker (aislado)", tone: "t-ok" }, { value: "local", label: "Mi máquina", tone: "t-err" }]}
-          onChange={(v) => update((c) => { c.sandbox.mode = v; })}
-        />
-        {!docker && <small className="err-text">Sin aislamiento: el agente ejecuta comandos en tu máquina con tus permisos.</small>}
+      <FormRow label="En uso">
+        <span className="state-chip tone-ok self-start">Este equipo</span>
+        <small className="muted">
+          Los agentes usan tu usuario y tu Docker, y pueden levantar el Compose del proyecto. Lo que pueden hacer sin
+          preguntarte lo deciden las reglas de la terminal; las que piden permiso llegan al panel.
+        </small>
       </FormRow>
-      {docker && (
-        <>
-          <FormRow label="Red">
-            <Segmented
-              value={s.network}
-              options={[
-                { value: "controlled", label: "Dominios permitidos", tone: "t-ok" },
-                { value: "open", label: "Abierta", tone: "t-warn" },
-                { value: "none", label: "Sin red" },
-              ]}
-              onChange={(v) => update((c) => { c.sandbox.network = v; })}
-            />
-            {s.network === "open" && (
-              <small className="warn-text">Alcanza cualquier dirección, incluidos tu red local y los puertos de tu máquina abiertos en 0.0.0.0.</small>
-            )}
-            {s.network === "none" && <small className="muted">No se podrán instalar dependencias.</small>}
-          </FormRow>
-          {s.network === "controlled" && (
-            <FormRow label="Dominios permitidos" hint="Uno por línea, solo HTTPS. *.ejemplo.com permite sus subdominios">
-              <LinesInput value={s.allowed_domains} onChange={(v) => update((c) => { c.sandbox.allowed_domains = v; })} />
-              <button
-                className="btn self-start"
-                disabled={JSON.stringify(s.allowed_domains) === JSON.stringify(loaded.catalog.default_domains)}
-                onClick={() => update((c) => { c.sandbox.allowed_domains = [...loaded.catalog.default_domains]; })}
-              >
-                Restaurar lista inicial
-              </button>
-            </FormRow>
-          )}
-          <div className="form-grid">
-            <FormRow label="Memoria" hint="p. ej. 512m o 4g">
-              <input className="input mono" value={s.memory} onChange={(e) => update((c) => { c.sandbox.memory = e.target.value.trim().toLowerCase(); })} />
-            </FormRow>
-            <FormRow label="CPU" hint="núcleos">
-              <input className="input mono" type="number" min={0.5} step={0.5} value={s.cpus} onChange={(e) => update((c) => { c.sandbox.cpus = Number(e.target.value); })} />
-            </FormRow>
-            <FormRow label="Procesos" hint="máximo, incluidos hilos">
-              <input className="input mono" type="number" min={64} step={64} value={s.pids} onChange={(e) => update((c) => { c.sandbox.pids = Number(e.target.value); })} />
-            </FormRow>
-          </div>
-          <FormRow label="Variables de entorno visibles" hint="Solo nombres, uno por línea. El código del proyecto podrá leer su valor">
-            <LinesInput value={s.env_passthrough} placeholder="Ninguna" onChange={(v) => update((c) => { c.sandbox.env_passthrough = v; })} />
-          </FormRow>
-        </>
-      )}
     </Section>
   );
 }
@@ -813,7 +765,7 @@ function McpSection({ draft, update }: SectionProps) {
           {MCP_PRESETS.filter((p) => !draft.mcp_servers.some((s) => s.name === p.name)).map((p) => (
             <button key={p.name} className="chip" onClick={() => update((c) => { c.mcp_servers.push(structuredClone(p)); })}>+ {p.name}</button>
           ))}
-          <button className="btn" onClick={() => update((c) => { c.mcp_servers.push({ name: "servidor", transport: "stdio", command: "", args: [], env: {}, url: "", headers: {}, enabled: true, location: "container" }); })}>+ Servidor</button>
+          <button className="btn" onClick={() => update((c) => { c.mcp_servers.push({ name: "servidor", transport: "stdio", command: "", args: [], env: {}, url: "", headers: {}, enabled: true }); })}>+ Servidor</button>
         </>
       }
     >
@@ -847,20 +799,6 @@ function McpSection({ draft, update }: SectionProps) {
               <FormRow label="Variables de entorno" hint="CLAVE=valor, una por línea">
                 <KeyValueInput value={server.env} onChange={(v) => update((c) => { c.mcp_servers[i].env = v; })} />
               </FormRow>
-              {draft.sandbox.mode === "docker" && (
-                <FormRow
-                  label="Dónde se ejecuta"
-                  hint={server.location === "host"
-                    ? "Sin aislamiento: solo para servidores de confianza"
-                    : "El código del proyecto podría leer sus variables de entorno"}
-                >
-                  <Segmented
-                    value={server.location}
-                    options={[{ value: "container", label: "Contenedor" }, { value: "host", label: "Mi máquina", tone: "t-err" }]}
-                    onChange={(v) => update((c) => { c.mcp_servers[i].location = v; })}
-                  />
-                </FormRow>
-              )}
             </>
           ) : (
             <>
